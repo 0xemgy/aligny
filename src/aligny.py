@@ -1,0 +1,775 @@
+#!/usr/bin/env python3
+"""Align C initializer tables inside ``// clang-format off`` / ``// clang-format on`` regions.
+
+This is a focused table formatter, not a C parser. A region is formatted only if
+it holds exactly one table of this form (anything else is left unchanged):
+
+    // clang-format off
+    // label, label, ...          header: one label per column
+    { value, value, ... },        positional rows, or
+    [KEY] = { value, value, ... },  designated rows; every row ends with ","
+                                  (optionally followed by a "// ..." comment)
+    // clang-format on
+
+Rows are indented like the "off" marker, and the first value sits on the next tab
+stop. Commas and closing braces sit on the next tab stop (4 characters by default,
+counted from the start of the line) at or after the widest
+cell of their column, header labels included, and every comma is followed by
+exactly one space. A column may hold nested designated initializers, written
+``{ .member = value }`` in every row; their "=" and "}" are aligned as well. It
+may also hold nested lists ``{ a, b }`` with the same number of items in every
+row; their items are aligned.
+
+With ``--clang-format EXE`` the input is passed through clang-format first, so one
+command can serve as the editor's formatter.
+"""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import os
+import re
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+
+__version__ = "0.1.0"
+
+DEFAULT_TAB_WIDTH = 4
+ENCODING = "utf-8"
+
+EXIT_OK = 0
+EXIT_UNALIGNED = 1  # --dry-run found tables that are not aligned
+EXIT_ERROR = 2  # usage, file or clang-format errors
+GLOB_CHARS = frozenset("*?[")
+
+OFF_RE = re.compile(r"^([ \t]*)//\s*clang-format\s+off\b")
+ON_RE = re.compile(r"^[ \t]*//\s*clang-format\s+on\b")
+LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
+HEADER_RE = re.compile(r"^\s*//(.*)$")
+NESTED_DESIGNATOR_RE = re.compile(r"^(?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])\s*=(?!=)")
+
+OPENERS = {"(": ")", "[": "]", "{": "}"}
+CLOSERS = frozenset(OPENERS.values())
+LINE_COMMENT = "//"
+
+HEADER_LEAD = "// "  # the header's first label needs room after "//"
+DESIGNATED_LEAD = "= { "  # exactly one space between "=" and "{"
+ROW_END = "},"
+
+
+@dataclass
+class Member:
+    """A nested designated cell such as ``{ .analog = 21.5f }``."""
+
+    designator: str  # ".analog" or "[0]"
+    value: str
+
+
+@dataclass
+class NestedList:
+    """A nested positional list such as ``{ 3, 4 }``."""
+
+    items: list[str]
+
+
+Cell = str | Member | NestedList
+
+
+def cell_shape(cell: Cell) -> tuple[str, int]:
+    """Cells of one column must share a shape: plain, member, or a list of equal length."""
+    if isinstance(cell, Member):
+        return ("member", 1)
+    if isinstance(cell, NestedList):
+        return ("list", len(cell.items))
+    return ("plain", 0)
+
+
+@dataclass
+class Row:
+    """One single-line initializer row, e.g. ``[KEY] = { 1, 2 },``."""
+
+    designator: str | None  # "[KEY]" for designated rows, None for positional rows
+    values: list[Cell]
+    comment: str = ""  # trailing "// ..." comment, or ""
+
+
+@dataclass
+class TableInfo:
+    """Where a conformant table starts and whether aligning it changed anything."""
+
+    line: int  # 1-based line of the header comment
+    column: int  # 1-based column of the header's "//", tabs counted to the next stop
+    changed: bool
+
+
+@dataclass
+class Table:
+    labels: list[str]  # one header label per value column
+    key_label: str | None  # extra leading header label for the designator column
+    rows: list[Row]
+
+    @property
+    def designated(self) -> bool:
+        return self.rows[0].designator is not None
+
+
+# --------------------------------------------------------------------------- scanning
+
+
+def literal_end(text: str, start: int) -> int | None:
+    """Return the index just past the string/char literal starting at ``start``."""
+    quote = text[start]
+    i = start + 1
+    while i < len(text):
+        if text[i] == "\\":
+            i += 2
+        elif text[i] == quote:
+            return i + 1
+        else:
+            i += 1
+    return None
+
+
+def code_chars(text: str) -> list[tuple[int, str]] | None:
+    """Return ``(index, char)`` for every character outside literals and comments.
+
+    A line comment is reported once as ``"//"`` and ends the scan. Returns None if
+    a literal or block comment is unterminated.
+    """
+    result: list[tuple[int, str]] = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in "\"'":
+            end = literal_end(text, i)
+            if end is None:
+                return None
+            i = end
+        elif text.startswith("/*", i):
+            end = text.find("*/", i + 2)
+            if end < 0:
+                return None
+            i = end + 2
+        elif text.startswith(LINE_COMMENT, i):
+            result.append((i, LINE_COMMENT))
+            break
+        else:
+            result.append((i, ch))
+            i += 1
+    return result
+
+
+def find_closing(text: str) -> int | None:
+    """Return the index of the bracket that closes the opener at ``text[0]``."""
+    chars = code_chars(text)
+    if not chars or chars[0] != (0, text[0]) or text[0] not in OPENERS:
+        return None
+    stack: list[str] = []
+    for i, ch in chars:
+        if ch == LINE_COMMENT:
+            return None
+        if ch in OPENERS:
+            stack.append(OPENERS[ch])
+        elif ch in CLOSERS:
+            if not stack or stack.pop() != ch:
+                return None
+            if not stack:
+                return i
+    return None
+
+
+def split_top_level(text: str) -> list[str] | None:
+    """Split on commas that are not nested in brackets, literals or comments."""
+    chars = code_chars(text)
+    if chars is None:
+        return None
+    parts: list[str] = []
+    stack: list[str] = []
+    start = 0
+    for i, ch in chars:
+        if ch == LINE_COMMENT:
+            return None
+        if ch in OPENERS:
+            stack.append(OPENERS[ch])
+        elif ch in CLOSERS:
+            if not stack or stack.pop() != ch:
+                return None
+        elif ch == "," and not stack:
+            parts.append(text[start:i])
+            start = i + 1
+    if stack:
+        return None
+    parts.append(text[start:])
+    return [part.strip() for part in parts]
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def split_eol(line: str) -> tuple[str, str]:
+    content = line.rstrip("\r\n")
+    return content, line[len(content) :]
+
+
+def parse_row(content: str) -> Row | None:
+    """Parse ``{ ... },`` or ``[KEY] = { ... },`` on a single line, or return None."""
+    text = content.strip()
+    designator = None
+    rest = text
+    if text.startswith("["):
+        end = find_closing(text)
+        if end is None:
+            return None
+        designator = text[: end + 1]
+        rest = text[end + 1 :].lstrip()
+        if not rest.startswith("="):
+            return None
+        rest = rest[1:].lstrip()
+    if not rest.startswith("{"):
+        return None
+    end = find_closing(rest)
+    tail = rest[end + 1 :].strip() if end is not None else ""
+    comment = tail[1:].strip()
+    if not tail.startswith(",") or (comment and not comment.startswith(LINE_COMMENT)):
+        return None
+    values = split_top_level(rest[1:end])
+    if values is None or "" in values:  # also rejects "{}" and "{ 1, 2, }"
+        return None
+    return Row(designator, values, comment)
+
+
+def parse_header(content: str) -> list[str] | None:
+    """Parse a ``// a, b, c`` header comment into its labels."""
+    match = HEADER_RE.match(content)
+    if match is None or OFF_RE.match(content) or ON_RE.match(content):
+        return None
+    labels = [label.strip() for label in match[1].split(",")]
+    return None if "" in labels else labels
+
+
+def uses_designator(value: str) -> bool:
+    """True if a cell is (or wraps in braces) a designated initializer like ``.analog = 1``."""
+    if NESTED_DESIGNATOR_RE.match(value):
+        return True
+    if value.startswith("{") and find_closing(value) == len(value) - 1:
+        parts = split_top_level(value[1:-1]) or []
+        return any(uses_designator(part) for part in parts if part)
+    return False
+
+
+def is_braced(value: str) -> bool:
+    return value.startswith("{") and find_closing(value) == len(value) - 1
+
+
+def parse_cell(value: str) -> Cell | None:
+    """Keep a plain cell as text; parse ``{ .member = value }`` and ``{ a, b }``.
+
+    Returns None for what is not supported: a designator without braces
+    (``.member = value``), several designators in one cell, deeper nested
+    designators, and empty or trailing-comma lists such as ``{}`` or ``{ 1, }``.
+    """
+    if NESTED_DESIGNATOR_RE.match(value):
+        return None
+    if not is_braced(value):
+        return value
+    parts = split_top_level(value[1:-1])
+    if parts is None or "" in parts:
+        return None
+    if not any(uses_designator(part) for part in parts):
+        return NestedList(parts)
+    match = NESTED_DESIGNATOR_RE.match(parts[0]) if len(parts) == 1 else None
+    if match is None:
+        return None
+    member_value = parts[0][match.end() :].strip()
+    if not member_value or uses_designator(member_value):
+        return None
+    return Member(parts[0][: match.end() - 1].strip(), member_value)
+
+
+def parse_cells(rows: list[Row]) -> bool:
+    """Parse every row's cells in place; False if a column is not consistent.
+
+    A column must hold the same kind of cell in every row: plain values,
+    ``{ .member = value }`` or nested lists with the same number of items.
+    """
+    for row in rows:
+        cells = [parse_cell(value) if isinstance(value, str) else value for value in row.values]
+        if None in cells:
+            return False
+        row.values = [cell for cell in cells if cell is not None]
+    return all(len({cell_shape(row.values[k]) for row in rows}) == 1 for k in range(len(rows[0].values)))
+
+
+def parse_table(lines: list[str]) -> Table | None:
+    """Parse the lines between the markers as one table, or return None if non-conformant."""
+    if len(lines) < 2:
+        return None
+    header = parse_header(split_eol(lines[0])[0])
+    parsed = [parse_row(split_eol(line)[0]) for line in lines[1:]]
+    rows = [row for row in parsed if row is not None]
+    if header is None or len(rows) != len(parsed):
+        return None
+    ncols = len(rows[0].values)
+    designated = rows[0].designator is not None
+    if any(len(row.values) != ncols or (row.designator is not None) != designated for row in rows):
+        return None
+    if not parse_cells(rows):
+        return None
+    if len(header) == ncols:
+        return Table(header, None, rows)
+    if designated and len(header) == ncols + 1:
+        return Table(header[1:], header[0], rows)
+    return None
+
+
+# --------------------------------------------------------------------------- layout
+
+
+def tab_stop(column: int, width: int = DEFAULT_TAB_WIDTH) -> int:
+    """The first tab stop at or after ``column`` (a column on a stop is kept)."""
+    return -(-column // width) * width
+
+
+def pad(text: str, column: int) -> str:
+    return text + " " * (column - len(text))
+
+
+def render_list_column(lists: list[NestedList]) -> list[str]:
+    """Render ``{ a, b }`` cells with each item padded to the widest item in its position."""
+    widths = [max(len(cells.items[k]) for cells in lists) for k in range(len(lists[0].items))]
+    last = len(widths) - 1
+    return [
+        "{ "
+        + " ".join(
+            pad(item + ("," if k < last else ""), width + (k < last))
+            for k, (item, width) in enumerate(zip(cells.items, widths, strict=True))
+        )
+        + " }"
+        for cells in lists
+    ]
+
+
+def render_column(cells: list[Cell], start: int, tab_width: int) -> list[str]:
+    """Render one column's cells starting at ``start``.
+
+    Members are aligned among themselves: "=" one space or more after the widest
+    designator on a tab stop, "}" on the tab stop at or after the widest value.
+    Nested lists get their items aligned and one space inside each brace.
+    """
+    if isinstance(cells[0], NestedList):
+        return render_list_column([cell for cell in cells if isinstance(cell, NestedList)])
+    members = [cell for cell in cells if isinstance(cell, Member)]
+    if not members:
+        return [str(cell) for cell in cells]
+    eq_col = tab_stop(start + len("{ ") + max(len(m.designator) for m in members) + 1, tab_width)
+    brace_col = tab_stop(eq_col + len("= ") + max(len(m.value) for m in members), tab_width)
+    return [
+        pad(pad("{ " + m.designator, eq_col - start) + "= " + m.value, brace_col - start) + "}"
+        for m in members
+    ]
+
+
+def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
+    """Return the aligned header line followed by the aligned rows."""
+    indent = " " * base
+
+    eq_col = base
+    if table.designated:
+        lead = max(len(row.designator or "") for row in table.rows)
+        if table.key_label is not None:
+            lead = max(lead, len("// ") + len(table.key_label))
+        eq_col = tab_stop(base + lead, tab_width)  # "]=" when the designator ends on a tab stop
+        first_col = tab_stop(eq_col + len(DESIGNATED_LEAD), tab_width)
+    else:
+        # "{" stays on the base indentation; the first value goes on the next tab stop
+        # that also leaves room for "// " before the header's first label.
+        first_col = tab_stop(base + len(HEADER_LEAD), tab_width)
+
+    # Columns are laid out left to right: a column's start decides its inner alignment.
+    starts: list[int] = []
+    commas: list[int] = []
+    columns: list[list[str]] = []
+    start = first_col
+    for k, label in enumerate(table.labels):
+        cells = render_column([row.values[k] for row in table.rows], start, tab_width)
+        end = tab_stop(start + max(len(label), *map(len, cells)), tab_width)
+        starts.append(start)
+        columns.append(cells)
+        if k < len(table.labels) - 1:
+            commas.append(end)
+            start = end + len(", ")
+    brace_col = end
+
+    def render(lead: str, cells: list[str]) -> str:
+        line = lead
+        for k, cell in enumerate(cells):
+            line = pad(line, starts[k]) + cell
+            if k < len(commas):
+                line = pad(line, commas[k]) + ","
+        return line
+
+    header_lead = indent + "//"
+    if table.key_label is not None:
+        header_lead = pad(header_lead + " " + table.key_label, eq_col) + ","
+    bodies = []
+    for r, row in enumerate(table.rows):
+        lead = pad(indent + row.designator, eq_col) + "= {" if row.designator else indent + "{"
+        bodies.append(pad(render(lead, [cells[r] for cells in columns]), brace_col) + ROW_END)
+
+    # Trailing comments start on a shared tab stop, at least one space after "},".
+    comment_col = tab_stop(max(map(len, bodies)) + 1, tab_width)
+    rows = [
+        pad(body, comment_col) + row.comment if row.comment else body
+        for body, row in zip(bodies, table.rows, strict=True)
+    ]
+    return [render(header_lead, table.labels), *rows]
+
+
+# --------------------------------------------------------------------------- regions
+
+
+def format_region(lines: list[str], base: int, tab_width: int) -> list[str] | None:
+    """Align the table between two markers; None if it is not a conformant table."""
+    table = parse_table(lines)
+    if table is None:
+        return None
+    formatted = layout_table(table, base, tab_width)
+    return [text + split_eol(line)[1] for text, line in zip(formatted, lines, strict=True)]
+
+
+def format_source(text: str, tab_width: int = DEFAULT_TAB_WIDTH) -> str:
+    """Format every ``clang-format off/on`` region in ``text``."""
+    return align_tables(text, tab_width)[0]
+
+
+def align_tables(text: str, tab_width: int = DEFAULT_TAB_WIDTH) -> tuple[str, list[TableInfo]]:
+    """Format every region; also return the conformant tables found."""
+    lines = LINE_RE.findall(text)
+    out: list[str] = []
+    tables: list[TableInfo] = []
+    i = 0
+    while i < len(lines):
+        off = OFF_RE.match(lines[i])
+        if off is None:
+            out.append(lines[i])
+            i += 1
+            continue
+        end = next((j for j in range(i + 1, len(lines)) if ON_RE.match(lines[j])), None)
+        if end is None:  # no matching "on": leave the rest as is
+            out.extend(lines[i:])
+            break
+        region = lines[i + 1 : end]
+        if not any(OFF_RE.match(line) for line in region):  # a nested "off" is ambiguous
+            aligned = format_region(region, len(off[1].expandtabs(tab_width)), tab_width)
+            if aligned is not None:
+                header = split_eol(region[0])[0]
+                indent = header[: len(header) - len(header.lstrip())]
+                column = len(indent.expandtabs(tab_width)) + 1
+                tables.append(TableInfo(i + 2, column, aligned != region))
+                region = aligned
+        out += [lines[i], *region, lines[end]]
+        i = end + 1
+    return "".join(out), tables
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def decode(data: bytes) -> str:
+    return data.decode(ENCODING, errors="surrogateescape")
+
+
+def encode(text: str) -> bytes:
+    return text.encode(ENCODING, errors="surrogateescape")
+
+
+class FormatError(Exception):
+    """A step failed; the message is shown to the user and nothing is written."""
+
+
+def is_executable(path: Path) -> bool:
+    """True for a program: on Windows a PATHEXT suffix such as .exe, elsewhere the x bit."""
+    if os.name == "nt":
+        suffixes = os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").lower().split(";")
+        return path.suffix.lower() in suffixes
+    return os.access(path, os.X_OK)
+
+
+def resolve_executable(name: str) -> str:
+    """Find ``--clang-format``: relative to the working directory, else (bare names) on PATH."""
+    path = Path(name).resolve()
+    if path.is_file():
+        if not is_executable(path):
+            raise FormatError(
+                f"clang-format executable is not a program: {path} "
+                "(--clang-format expects the clang-format executable; put FILE after it)"
+            )
+        return str(path)
+    if path.is_dir():
+        raise FormatError(f"clang-format executable is a directory: {path}")
+    if "/" not in name and "\\" not in name:
+        found = shutil.which(name)
+        if found is not None:
+            return found
+        raise FormatError(f"clang-format executable not found: {name} (looked for {path} and on PATH)")
+    raise FormatError(f"clang-format executable not found: {path}")
+
+
+def run_clang_format(executable: str, text: str) -> str:
+    """Return ``text`` formatted by clang-format (style from the working directory's .clang-format)."""
+    try:
+        result = subprocess.run([executable], input=encode(text), capture_output=True, check=False)
+    except OSError as exc:
+        raise FormatError(f"cannot run {executable}: {exc.strerror or exc}") from exc
+    if result.returncode != 0:
+        details = decode(result.stderr).strip()
+        raise FormatError(f"clang-format exited with code {result.returncode}: {details}")
+    if text and not result.stdout:
+        raise FormatError("clang-format printed nothing")
+    return decode(result.stdout)
+
+
+def format_text(text: str, clang_format: str | None, tab_width: int) -> tuple[str, list[TableInfo]]:
+    """Optionally run clang-format, then align the tables; also return the tables found."""
+    if clang_format is not None:
+        text = run_clang_format(clang_format, text)
+    return align_tables(text, tab_width)
+
+
+def process(
+    text: str, clang_format: str | None, tab_width: int, dry_run: bool
+) -> tuple[int, str, list[TableInfo]]:
+    """Return the exit code, the resulting text and the tables found.
+
+    A dry run keeps the text and fails if any table is not aligned.
+    """
+    if dry_run:
+        tables = align_tables(text, tab_width)[1]
+        return (EXIT_UNALIGNED if any(t.changed for t in tables) else EXIT_OK), text, tables
+    formatted, tables = format_text(text, clang_format, tab_width)
+    return EXIT_OK, formatted, tables
+
+
+def status_text(code: int, tables: list[TableInfo], dry_run: bool) -> str:
+    """``OK (2 tables found, 1 aligned)``; a dry run aligns nothing, so it leaves out the count."""
+    found = f"{len(tables)} table{'' if len(tables) == 1 else 's'} found"
+    if code != EXIT_OK:
+        return f"ERROR ({found})"
+    if not tables:
+        return f"SKIPPED ({found})"
+    if dry_run:
+        return f"OK ({found})"
+    return f"OK ({found}, {sum(table.changed for table in tables)} aligned)"
+
+
+def read_file(path: Path) -> str:
+    if not path.exists():
+        raise FormatError(f"file not found: {path.resolve()}")
+    if not path.is_file():
+        raise FormatError(f"not a file: {path.resolve()}")
+    try:
+        return decode(path.read_bytes())
+    except OSError as exc:
+        raise FormatError(f"cannot read {path.resolve()}: {exc.strerror or exc}") from exc
+
+
+def process_file(
+    path: Path, clang_format: str | None, tab_width: int, dry_run: bool
+) -> tuple[int, list[TableInfo]]:
+    """Format ``path`` in place, or with ``dry_run`` only check it."""
+    original = read_file(path)
+    code, result, tables = process(original, clang_format, tab_width, dry_run)
+    if result != original:
+        try:
+            path.write_bytes(encode(result))
+        except OSError as exc:
+            raise FormatError(f"cannot write {path.resolve()}: {exc.strerror or exc}") from exc
+    return code, tables
+
+
+def process_stdin(clang_format: str | None, tab_width: int, dry_run: bool) -> tuple[int, list[TableInfo]]:
+    """Format standard input to standard output, or with ``dry_run`` only check it."""
+    code, result, tables = process(decode(sys.stdin.buffer.read()), clang_format, tab_width, dry_run)
+    if not dry_run:
+        sys.stdout.buffer.write(encode(result))
+        sys.stdout.flush()
+    return code, tables
+
+
+def report(
+    name: str, progress: str | None, dry_run: bool, step: Callable[[], tuple[int, list[TableInfo]]]
+) -> int:
+    """Run one input, print its progress line and its errors to stderr; return the exit code.
+
+    ``progress`` is the ``Formatting [n/N] FILE`` prefix for --verbose, or None.
+    """
+    try:
+        code, tables = step()
+    except FormatError as exc:
+        if progress:
+            print(f"{progress} ... ERROR", file=sys.stderr)
+        error(exc)
+        return EXIT_ERROR
+    if progress:
+        print(f"{progress} ... {status_text(code, tables, dry_run)}", file=sys.stderr)
+    if code == EXIT_UNALIGNED:
+        for table in tables:
+            if table.changed:
+                print(f"{name}:{table.line}:{table.column}: error: table should be aligned", file=sys.stderr)
+    sys.stderr.flush()
+    return code
+
+
+def expand_files(names: list[str]) -> tuple[list[Path], list[str]]:
+    """Expand wildcards such as ``src/*.c`` or ``src/**/*.h``; also return patterns without match.
+
+    PowerShell and cmd.exe pass wildcards to programs unexpanded, so aligny expands them
+    itself. A name that exists as written is never treated as a pattern.
+    """
+    files: list[Path] = []
+    unmatched: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        candidates = [name]
+        if not GLOB_CHARS.isdisjoint(name) and not Path(name).exists():
+            # glob.glob, not Path.glob: patterns may be absolute, e.g. C:\src\*.c
+            matches = glob.glob(name, recursive=True)  # noqa: PTH207
+            candidates = sorted(match for match in matches if Path(match).is_file())
+            if not candidates:
+                unmatched.append(name)
+        for candidate in candidates:
+            key = os.path.normcase(Path(candidate).resolve())
+            if key not in seen:
+                seen.add(key)
+                files.append(Path(candidate))
+    return files, unmatched
+
+
+def positive_int(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1: {value}")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="aligny",
+        description=(
+            "Align C initializer tables inside '// clang-format off' / "
+            "'// clang-format on' regions, optionally after running clang-format. "
+            "Each FILE is rewritten in place; with --stdin, read standard input and "
+            "write standard output."
+        ),
+        epilog=(
+            "exit status: 0 success, 1 --dry-run found unaligned tables, 2 usage, file or clang-format error"
+        ),
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s version {__version__}")
+    parser.add_argument(
+        "files",
+        nargs="*",
+        metavar="FILE",
+        help="file to format in place; wildcards such as src/*.c or src/**/*.h are expanded",
+    )
+    parser.add_argument(
+        "--stdin",
+        action="store_true",
+        help="read the source from standard input and write the result to standard output "
+        "(for editor integration)",
+    )
+    parser.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="change nothing; report each unaligned table as an error at its header "
+        "line and exit with 1 if there is any",
+    )
+    parser.add_argument(
+        "--verbose",
+        action="store_true",
+        help='print "Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
+        '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
+        '"SKIPPED (0 tables found)" or "ERROR"',
+    )
+    parser.add_argument(
+        "--tab-width",
+        type=positive_int,
+        default=DEFAULT_TAB_WIDTH,
+        metavar="N",
+        help=f"spaces per tab stop for the alignment (default: {DEFAULT_TAB_WIDTH})",
+    )
+    parser.add_argument(
+        "--clang-format",
+        metavar="EXE",
+        help="run this clang-format first; looked up relative to the working directory, "
+        "and on PATH if EXE has no directory part",
+    )
+    return parser
+
+
+def error(message: object) -> None:
+    print(f"aligny: {message}", file=sys.stderr)
+
+
+def run(args: argparse.Namespace) -> int:
+    try:
+        clang_format = resolve_executable(args.clang_format) if args.clang_format else None
+    except FormatError as exc:
+        error(exc)
+        return EXIT_ERROR
+
+    if args.stdin:
+        progress = "Formatting [1/1] <stdin>" if args.verbose else None
+        return report(
+            "<stdin>",
+            progress,
+            args.dry_run,
+            lambda: process_stdin(clang_format, args.tab_width, args.dry_run),
+        )
+
+    files, unmatched = expand_files(args.files)
+    status = EXIT_OK
+    for pattern in unmatched:
+        error(f"no file matches: {pattern}")
+        status = EXIT_ERROR
+    for number, path in enumerate(files, 1):
+        progress = f"Formatting [{number}/{len(files)}] {path}" if args.verbose else None
+        code = report(
+            str(path),
+            progress,
+            args.dry_run,
+            lambda path=path: process_file(path, clang_format, args.tab_width, args.dry_run),
+        )
+        status = max(status, code)
+    return status
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.dry_run and args.clang_format:
+        parser.error(
+            "--dry-run checks only the table alignment; drop --clang-format "
+            "(use clang-format --dry-run for the rest)"
+        )
+    if args.stdin and args.files:
+        parser.error("--stdin reads standard input; do not pass FILE as well")
+    if not args.stdin and not args.files:
+        parser.error("no FILE given: pass FILE, or --stdin to read standard input")
+    if args.stdin and sys.stdin.isatty():
+        parser.error("--stdin, but stdin is a terminal: pipe the source into aligny")
+    try:
+        return run(args)
+    except KeyboardInterrupt:
+        error("interrupted")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

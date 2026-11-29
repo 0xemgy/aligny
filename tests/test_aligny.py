@@ -1,0 +1,558 @@
+"""Tests for aligny. Run with: uv run python -m unittest discover -s tests -v"""
+
+import contextlib
+import functools
+import io
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections.abc import Callable
+from pathlib import Path
+from unittest import mock
+
+import aligny
+from aligny import (
+    FormatError,
+    TableInfo,
+    align_tables,
+    expand_files,
+    format_source,
+    main,
+    resolve_executable,
+    tab_stop,
+)
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "src" / "aligny.py"
+DATA = HERE / "data"
+CONFORMANT_INPUT = DATA / "conformant_input.c"
+CONFORMANT_EXPECTED = DATA / "conformant_expected.c"
+NONCONFORMANT = DATA / "nonconformant.c"
+STYLE_DIR = DATA / "clang_format"  # holds the project .clang-format used by the clang-format test
+
+
+def find_clang_format() -> str | None:
+    """clang-format from $ALIGNY_CLANG_FORMAT, else next to this Python (a venv), else PATH."""
+    if configured := os.environ.get("ALIGNY_CLANG_FORMAT"):
+        return configured
+    search = os.pathsep.join([str(Path(sys.executable).parent), os.environ.get("PATH", "")])
+    return shutil.which("clang-format", path=search)
+
+
+def clang_format_major(executable: str) -> int:
+    output = subprocess.run([executable, "--version"], capture_output=True, text=True, check=True).stdout
+    return int(re.search(r"version (\d+)", output)[1])
+
+
+CLANG_FORMAT = find_clang_format()
+CLANG_FORMAT_MISSING = "no clang-format: set ALIGNY_CLANG_FORMAT, or install it into the venv"
+
+
+def needs_clang_format(test: Callable[..., None]) -> Callable[..., None]:
+    """Skip a test without clang-format, or fail it if $ALIGNY_REQUIRE_CLANG_FORMAT=1 (as in CI)."""
+    if CLANG_FORMAT:
+        return test
+    if os.environ.get("ALIGNY_REQUIRE_CLANG_FORMAT") == "1":
+
+        @functools.wraps(test)
+        def fail(self: unittest.TestCase) -> None:
+            self.fail(f"{CLANG_FORMAT_MISSING}; required because ALIGNY_REQUIRE_CLANG_FORMAT=1")
+
+        return fail
+    return unittest.skip(CLANG_FORMAT_MISSING)(test)
+
+
+def read(path: Path) -> str:
+    return path.read_bytes().decode("utf-8")
+
+
+class TestDataFiles(unittest.TestCase):
+    def test_conformant_tables_match_expected_file(self) -> None:
+        self.assertEqual(format_source(read(CONFORMANT_INPUT)), read(CONFORMANT_EXPECTED))
+
+    def test_expected_file_is_stable(self) -> None:
+        expected = read(CONFORMANT_EXPECTED)
+        self.assertEqual(format_source(expected), expected)
+
+    def test_nonconformant_tables_are_unchanged(self) -> None:
+        source = read(NONCONFORMANT)
+        self.assertEqual(format_source(source), source)
+
+
+class LayoutTests(unittest.TestCase):
+    def test_tab_stop_keeps_columns_already_on_a_stop(self) -> None:
+        self.assertEqual([tab_stop(n) for n in (0, 1, 4, 5, 8)], [0, 4, 4, 8, 8])
+
+    def test_requested_example(self) -> None:
+        source = (
+            "  // clang-format off\n"
+            "  //name        , cycle     , interrupt\n"
+            '{   "10us"      , 10000     , ISR_10US        },\n'
+            '{   "100usa"    , 100000    , ISR_100US       },\n'
+            "  // clang-format on\n"
+        )
+        # Base 2: the first value goes on stop 8, the first one that leaves room for "// ".
+        expected = (
+            "  // clang-format off\n"
+            "  //    name    , cycle , interrupt\n"
+            '  {     "10us"  , 10000 , ISR_10US  },\n'
+            '  {     "100usa", 100000, ISR_100US },\n'
+            "  // clang-format on\n"
+        )
+        self.assertEqual(format_source(source), expected)
+
+    def test_tab_width_8(self) -> None:
+        expected = (
+            "// clang-format off\n//      a       , b\n{       1       , 2     },\n// clang-format on\n"
+        )
+        self.assertEqual(format_source(TABLE, tab_width=8), expected)
+
+    def test_value_ending_on_a_stop_gets_no_padding(self) -> None:
+        # "abcd" starts at 4 and ends on stop 8, so its comma follows directly;
+        # "wxyz12" starts at 10 and ends on stop 16, so "}" follows directly.
+        source = "// clang-format off\n// a, b\n{abcd, wxyz12},\n// clang-format on\n"
+        expected = "// clang-format off\n//  a   , b\n{   abcd, wxyz12},\n// clang-format on\n"
+        self.assertEqual(format_source(source), expected)
+
+    def test_nested_list_items_are_aligned(self) -> None:
+        source = "// clang-format off\n// a, list\n{ 1, {3,4} },\n{ 2, { 15 ,6 } },\n// clang-format on\n"
+        expected = (
+            "// clang-format off\n//  a   , list\n"
+            "{   1   , { 3,  4 } },\n{   2   , { 15, 6 } },\n// clang-format on\n"
+        )
+        self.assertEqual(format_source(source), expected)
+
+    def test_trailing_line_comments_are_aligned(self) -> None:
+        source = "// clang-format off\n// a\n{ 1 },// one\n{ 22 },\n[X] = {3},\n// clang-format on\n"
+        self.assertEqual(format_source(source), source)  # mixed row kinds stay unchanged
+        source = "// clang-format off\n// a\n{ 1 },// one\n{ 22 },\n{ 333 },   // three\n// clang-format on\n"
+        expected = (
+            "// clang-format off\n//  a\n"
+            "{   1   },  // one\n{   22  },\n{   333 },  // three\n// clang-format on\n"
+        )
+        self.assertEqual(format_source(source), expected)
+
+    def test_equals_follows_designator_ending_on_a_stop(self) -> None:
+        # "[ABCDEF]" ends on stop 8, so "=" follows directly; "[A]" is padded to it.
+        source = "// clang-format off\n// v\n[ABCDEF]={1},\n[A]={2},\n// clang-format on\n"
+        expected = (
+            "// clang-format off\n//          v\n[ABCDEF]= { 1   },\n[A]     = { 2   },\n// clang-format on\n"
+        )
+        self.assertEqual(format_source(source), expected)
+
+    def test_designated_rows_never_get_extra_equals(self) -> None:
+        source = "// clang-format off\n// v\n[A]={1},\n// clang-format on\n"
+        expected = "// clang-format off\n//      v\n[A] = { 1   },\n// clang-format on\n"
+        self.assertEqual(format_source(source), expected)
+
+
+class RegionTests(unittest.TestCase):
+    def test_only_lines_between_markers_change(self) -> None:
+        source = "int a[] = {1,2,  3};\n// clang-format off\n// a\n{1},\n// clang-format on\n{ 2 },\n"
+        expected = (
+            "int a[] = {1,2,  3};\n// clang-format off\n//  a\n{   1   },\n// clang-format on\n{ 2 },\n"
+        )
+        self.assertEqual(format_source(source), expected)
+
+    def test_off_without_on_leaves_the_rest_of_the_file_unchanged(self) -> None:
+        # The complete region above is still aligned; from the unmatched "off" on, nothing changes.
+        complete = "// clang-format off\n// a\n{1},\n// clang-format on\n"
+        unmatched = "// clang-format off\n// a\n{1},\nint x  =1;\n// a\n{2},\n"
+        expected = "// clang-format off\n//  a\n{   1   },\n// clang-format on\n"
+        self.assertEqual(format_source(complete + unmatched), expected + unmatched)
+
+
+class NewlineTests(unittest.TestCase):
+    def test_crlf_and_missing_final_newline(self) -> None:
+        source = "x;\r\n// clang-format off\r\n// a, b\r\n{1,2},\r\n// clang-format on"
+        expected = "x;\r\n// clang-format off\r\n//  a   , b\r\n{   1   , 2 },\r\n// clang-format on"
+        self.assertEqual(format_source(source), expected)
+
+    def test_stdin_to_stdout_keeps_bytes(self) -> None:
+        source = b"// clang-format off\r\n// a\r\n{1},\r\n// clang-format on\r\n"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), "--stdin"], input=source, capture_output=True, check=True
+        )
+        self.assertEqual(
+            result.stdout, b"// clang-format off\r\n//  a\r\n{   1   },\r\n// clang-format on\r\n"
+        )
+
+
+class FileModeTests(unittest.TestCase):
+    def test_file_argument_is_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "table.c"
+            shutil.copyfile(CONFORMANT_INPUT, path)
+            self.assertEqual(main([str(path)]), 0)
+            self.assertEqual(path.read_bytes(), CONFORMANT_EXPECTED.read_bytes())
+
+    def test_missing_file_reports_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main([str(Path(tmp) / "missing.c")]), 2)
+        self.assertIn("file not found: ", err.getvalue())
+        self.assertIn("missing.c", err.getvalue())
+
+    def test_directory_argument_reports_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main([tmp]), 2)
+        self.assertIn("not a file: ", err.getvalue())
+
+    def assert_usage_error(self, argv: list[str], message: str, tty: bool = False) -> None:
+        with (
+            mock.patch.object(aligny.sys, "stdin", mock.Mock(isatty=lambda: tty)),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+            self.assertRaises(SystemExit) as raised,
+        ):
+            main(argv)
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn(message, err.getvalue())
+
+    def test_no_file_and_no_stdin_is_a_usage_error(self) -> None:
+        self.assert_usage_error([], "no FILE given: pass FILE, or --stdin")
+
+    def test_stdin_with_file_is_a_usage_error(self) -> None:
+        self.assert_usage_error(["--stdin", "a.c"], "do not pass FILE as well")
+
+    def test_stdin_from_terminal_is_a_usage_error(self) -> None:
+        self.assert_usage_error(["--stdin"], "stdin is a terminal", tty=True)
+
+    def test_ctrl_c_exits_without_traceback(self) -> None:
+        with (
+            mock.patch.object(aligny, "run", side_effect=KeyboardInterrupt),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(["table.c"]), 130)
+        self.assertEqual(err.getvalue(), "aligny: interrupted\n")
+
+
+TABLE = "// clang-format off\n// a, b\n{1,2},\n// clang-format on\n"
+ALIGNED_TABLE = "// clang-format off\n//  a   , b\n{   1   , 2 },\n// clang-format on\n"
+
+
+@contextlib.contextmanager
+def working_directory(path: Path):
+    previous = Path.cwd()
+    os.chdir(path)
+    try:
+        yield
+    finally:
+        os.chdir(previous)
+
+
+class DryRunAndVerboseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.first = self.tmp / "first.c"
+        self.second = self.tmp / "second.c"
+        self.plain = self.tmp / "plain.c"
+        self.first.write_bytes(b"int x;\r\n" + TABLE.replace("\n", "\r\n").encode())
+        self.second.write_bytes(ALIGNED_TABLE.encode())
+        self.plain.write_bytes(b"int x;\n")
+
+    def run_main(self, *args: str) -> tuple[int, str, str]:
+        with (
+            contextlib.redirect_stdout(io.StringIO()) as out,
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            status = main(list(args))
+        return status, out.getvalue(), err.getvalue()
+
+    def test_each_table_is_reported_at_its_header(self) -> None:
+        self.assertEqual(
+            align_tables("a\n" + TABLE + ALIGNED_TABLE)[1],
+            [TableInfo(line=3, column=1, changed=True), TableInfo(line=7, column=1, changed=False)],
+        )
+
+    def test_header_column_counts_tabs(self) -> None:
+        tabbed = "".join("\t" + line for line in TABLE.splitlines(True))
+        self.assertEqual(align_tables(tabbed)[1], [TableInfo(line=2, column=5, changed=True)])
+
+    def test_dry_run_reports_one_error_per_unaligned_table(self) -> None:
+        before = self.first.read_bytes()
+        status, out, err = self.run_main("--dry-run", str(self.first), str(self.second), str(self.plain))
+        self.assertEqual(status, 1)
+        self.assertEqual(self.first.read_bytes(), before)
+        self.assertEqual(out, "")
+        self.assertEqual(err, f"{self.first}:3:1: error: table should be aligned\n")
+
+    def test_dry_run_is_quiet_when_everything_is_aligned(self) -> None:
+        self.assertEqual(
+            self.run_main("-n", str(self.second), str(self.plain), str(NONCONFORMANT)), (0, "", "")
+        )
+
+    def test_verbose_dry_run_prints_status_per_file(self) -> None:
+        status, out, err = self.run_main(
+            "-n", "--verbose", str(self.first), str(self.second), str(self.plain)
+        )
+        self.assertEqual((status, out), (1, ""))
+        self.assertEqual(
+            err,
+            f"Formatting [1/3] {self.first} ... ERROR (1 table found)\n"
+            f"{self.first}:3:1: error: table should be aligned\n"
+            f"Formatting [2/3] {self.second} ... OK (1 table found)\n"
+            f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables found)\n",
+        )
+
+    def test_verbose_formatting_prints_status_per_file(self) -> None:
+        status, out, err = self.run_main("--verbose", str(self.first), str(self.second), str(self.plain))
+        self.assertEqual((status, out), (0, ""))
+        self.assertEqual(
+            err,
+            f"Formatting [1/3] {self.first} ... OK (1 table found, 1 aligned)\n"
+            f"Formatting [2/3] {self.second} ... OK (1 table found, 0 aligned)\n"
+            f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables found)\n",
+        )
+        self.assertEqual(
+            self.first.read_bytes(), b"int x;\r\n" + ALIGNED_TABLE.replace("\n", "\r\n").encode()
+        )
+
+    def test_table_count_is_plural(self) -> None:
+        self.second.write_bytes((ALIGNED_TABLE * 2).encode())
+        _, _, err = self.run_main("--verbose", str(self.second))
+        self.assertEqual(err, f"Formatting [1/1] {self.second} ... OK (2 tables found, 0 aligned)\n")
+
+    def test_errors_exit_with_2_and_win_over_unaligned_tables(self) -> None:
+        missing = self.tmp / "missing.c"
+        status, out, err = self.run_main("-n", "--verbose", str(self.first), str(missing))
+        self.assertEqual((status, out), (2, ""))
+        self.assertEqual(
+            err,
+            f"Formatting [1/2] {self.first} ... ERROR (1 table found)\n"
+            f"{self.first}:3:1: error: table should be aligned\n"
+            f"Formatting [2/2] {missing} ... ERROR\n"
+            f"aligny: file not found: {missing}\n",
+        )
+
+    def test_dry_run_on_stdin(self) -> None:
+        command = [sys.executable, str(SCRIPT), "--stdin", "--dry-run"]
+        failing = subprocess.run(command, input=TABLE.encode(), capture_output=True)
+        self.assertEqual(
+            (failing.returncode, failing.stdout, failing.stderr),
+            (1, b"", b"<stdin>:2:1: error: table should be aligned\n".replace(b"\n", os.linesep.encode())),
+        )
+        passing = subprocess.run([*command, "--verbose"], input=ALIGNED_TABLE.encode(), capture_output=True)
+        self.assertEqual(
+            (passing.returncode, passing.stdout, passing.stderr.decode().strip()),
+            (0, b"", "Formatting [1/1] <stdin> ... OK (1 table found)"),
+        )
+
+    def test_verbose_on_stdin_keeps_stdout_clean(self) -> None:
+        command = [sys.executable, str(SCRIPT), "--stdin", "--verbose"]
+        result = subprocess.run(command, input=TABLE.encode(), capture_output=True, check=True)
+        self.assertEqual(result.stdout, ALIGNED_TABLE.encode())
+        self.assertEqual(
+            result.stderr.decode().strip(), "Formatting [1/1] <stdin> ... OK (1 table found, 1 aligned)"
+        )
+
+    def test_without_verbose_formatting_prints_nothing(self) -> None:
+        self.assertEqual(self.run_main(str(self.first), str(self.second)), (0, "", ""))
+
+    def test_tab_width_option(self) -> None:
+        status, _, _ = self.run_main("--tab-width", "8", str(self.second))
+        self.assertEqual(status, 0)
+        self.assertEqual(self.second.read_bytes(), format_source(ALIGNED_TABLE, tab_width=8).encode())
+        self.assertEqual(self.run_main("-n", "--tab-width", "8", str(self.second)), (0, "", ""))
+
+    def test_version(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()) as out, self.assertRaises(SystemExit) as raised:
+            main(["--version"])
+        self.assertEqual(raised.exception.code, 0)
+        self.assertEqual(out.getvalue(), f"aligny version {aligny.__version__}\n")
+
+    def test_tab_width_must_be_positive(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+            main(["--tab-width", "0", str(self.first)])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("must be at least 1", err.getvalue())
+
+    def test_dry_run_with_clang_format_is_a_usage_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as raised:
+            main(["--dry-run", "--clang-format", "clang-format", str(self.first)])
+        self.assertEqual(raised.exception.code, 2)
+        self.assertIn("--dry-run checks only the table alignment", err.getvalue())
+
+
+class WildcardTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        for name in ("src/b.c", "src/a.c", "src/a.h", "src/sub/c.c", "src/[x].c"):
+            (self.tmp / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.tmp / name).write_bytes(TABLE.encode())
+
+    def expand(self, *names: str) -> tuple[list[str], list[str]]:
+        with working_directory(self.tmp):
+            files, unmatched = expand_files(list(names))
+        return [path.as_posix() for path in files], unmatched
+
+    def test_star_matches_sorted_files(self) -> None:
+        self.assertEqual(self.expand("src/*.c"), (["src/[x].c", "src/a.c", "src/b.c"], []))
+
+    def test_double_star_matches_subdirectories(self) -> None:
+        self.assertEqual(self.expand("src/**/*.c")[0], ["src/[x].c", "src/a.c", "src/b.c", "src/sub/c.c"])
+
+    def test_existing_name_is_never_a_pattern(self) -> None:
+        self.assertEqual(self.expand("src/[x].c"), (["src/[x].c"], []))
+
+    def test_duplicates_are_formatted_once(self) -> None:
+        self.assertEqual(self.expand("src/a.c", "src/*.c")[0], ["src/a.c", "src/[x].c", "src/b.c"])
+
+    def test_unmatched_pattern_is_an_error_but_other_files_are_formatted(self) -> None:
+        with (
+            working_directory(self.tmp),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(["src/*.cpp", "src/a.*"]), 2)
+        self.assertEqual(err.getvalue(), "aligny: no file matches: src/*.cpp\n")
+        self.assertEqual((self.tmp / "src/a.h").read_bytes(), ALIGNED_TABLE.encode())
+        self.assertEqual((self.tmp / "src/b.c").read_bytes(), TABLE.encode())
+
+
+class ClangFormatTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.exe = self.tmp / "tools" / "clang_format" / "clang-format.exe"
+        self.exe.parent.mkdir(parents=True)
+        self.exe.write_bytes(b"")
+        self.exe.chmod(0o755)  # a program on POSIX; on Windows the .exe suffix decides
+        self.source = self.tmp / "table.c"
+        self.source.write_bytes(b"int  x=1;\n" + TABLE.encode())
+
+    def fake_clang_format(self, returncode: int = 0, stdout: bytes = b"", stderr: bytes = b""):
+        result = subprocess.CompletedProcess([], returncode, stdout, stderr)
+        return mock.patch.object(aligny.subprocess, "run", return_value=result)
+
+    def test_relative_path_is_resolved_against_working_directory(self) -> None:
+        with working_directory(self.tmp):
+            self.assertEqual(resolve_executable("./tools/clang_format/clang-format.exe"), str(self.exe))
+            if os.sep == "\\":
+                self.assertEqual(resolve_executable(r"tools\clang_format\clang-format.exe"), str(self.exe))
+
+    def test_missing_executable_is_an_error(self) -> None:
+        missing = self.tmp / "tools" / "missing" / "clang-format.exe"
+        with working_directory(self.tmp), self.assertRaises(FormatError) as raised:
+            resolve_executable("./tools/missing/clang-format.exe")
+        self.assertEqual(str(raised.exception), f"clang-format executable not found: {missing}")
+
+    def test_bare_name_is_found_in_working_directory(self) -> None:
+        local = self.tmp / "my-clang-format.exe"
+        local.write_bytes(b"")
+        local.chmod(0o755)
+        with working_directory(self.tmp):
+            self.assertEqual(resolve_executable("my-clang-format.exe"), str(local))
+
+    def test_missing_bare_name_reports_both_places(self) -> None:
+        with working_directory(self.tmp), self.assertRaises(FormatError) as raised:
+            resolve_executable("foobar.exe")
+        self.assertEqual(
+            str(raised.exception),
+            f"clang-format executable not found: foobar.exe (looked for {self.tmp / 'foobar.exe'} and on PATH)",
+        )
+
+    def test_directory_as_executable_is_an_error(self) -> None:
+        with working_directory(self.tmp), self.assertRaisesRegex(FormatError, "is a directory"):
+            resolve_executable("tools")
+
+    def test_source_file_as_executable_is_an_error(self) -> None:
+        # "--clang-format table.c other.c" with the clang-format path forgotten.
+        with working_directory(self.tmp), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["--clang-format", "table.c", "table.c"]), 2)
+        self.assertIn("is not a program", err.getvalue())
+        self.assertIn("put FILE after it", err.getvalue())
+
+    def test_missing_executable_stops_before_touching_files(self) -> None:
+        before = self.source.read_bytes()
+        with working_directory(self.tmp), contextlib.redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(main(["--clang-format", "foobar.exe", "table.c"]), 2)
+        self.assertIn("foobar.exe", err.getvalue())
+        self.assertEqual(self.source.read_bytes(), before)
+
+    def test_clang_format_runs_before_aligning(self) -> None:
+        formatted = b"int x = 1;\n" + TABLE.encode()
+        with working_directory(self.tmp), self.fake_clang_format(stdout=formatted) as run:
+            self.assertEqual(main(["--clang-format", "./tools/clang_format/clang-format.exe", "table.c"]), 0)
+        self.assertEqual(run.call_args.args[0], [str(self.exe)])
+        self.assertEqual(self.source.read_bytes(), b"int x = 1;\n" + ALIGNED_TABLE.encode())
+
+    def test_failing_clang_format_leaves_file_unchanged(self) -> None:
+        before = self.source.read_bytes()
+        with (
+            working_directory(self.tmp),
+            self.fake_clang_format(returncode=1, stderr=b"bad style"),
+            contextlib.redirect_stderr(io.StringIO()) as err,
+        ):
+            self.assertEqual(main(["--clang-format", str(self.exe), "table.c"]), 2)
+        self.assertIn("bad style", err.getvalue())
+        self.assertEqual(self.source.read_bytes(), before)
+
+    @needs_clang_format
+    def test_real_clang_format_on_stdin(self) -> None:
+        command = [sys.executable, str(SCRIPT), "--stdin", "--clang-format", str(CLANG_FORMAT)]
+        source = b"int  x=1;\nint t[][2] = {\n" + TABLE.encode() + b"};\n"
+        # Run in the temporary directory: no .clang-format there, so clang-format uses LLVM style.
+        result = subprocess.run(command, input=source, capture_output=True, check=True, cwd=self.tmp)
+        # clang-format indents the "off" marker; aligny then uses that indentation.
+        expected = (
+            "int x = 1;\nint t[][2] = {\n"
+            + "".join("    " + line for line in ALIGNED_TABLE.splitlines(True))
+            + "};\n"
+        )
+        self.assertEqual(result.stdout.decode(), expected)
+
+    @needs_clang_format
+    def test_rows_follow_marker_indent_from_project_style(self) -> None:
+        # tests/data/clang_format/.clang-format sets IndentWidth: 4 and AlignArrayOfStructures: Left.
+        # Up to clang-format 17 that option indents the markers of a table with two or more
+        # rows by 2 instead of 4; from 18 on they get 4. In a function body they always get 4.
+        # Either way aligny aligns the rows to wherever clang-format put the "off" marker.
+        # Tab stops count from the start of the line, so the columns depend on that indent.
+        tables = {
+            2: (
+                "  // clang-format off\n"
+                "  //    name    , value\n"
+                '  {     "temp"  , { .analog     = 21.5f }   },\n'
+                '  {     "door"  , { .digital    = 1u    }   },\n'
+                "  // clang-format on\n"
+            ),
+            4: (
+                "    // clang-format off\n"
+                "    //  name    , value\n"
+                '    {   "temp"  , { .analog     = 21.5f }   },\n'
+                '    {   "door"  , { .digital    = 1u    }   },\n'
+                "    // clang-format on\n"
+            ),
+        }
+        table = tables[2 if clang_format_major(CLANG_FORMAT) <= 17 else 4]
+        source = (
+            "static const signal_t signals[] =\n{\n"
+            "    // clang-format off\n    // name, value\n"
+            '{ "temp", { .analog = 21.5f } },\n{ "door", { .digital = 1u } },\n'
+            "    // clang-format on\n};\n"
+            "int main(void)\n{\n"
+            "// clang-format off\n// a\n{ 1 },\n// clang-format on\n"
+            "return 0;\n}\n"
+        )
+        expected = (
+            "static const signal_t signals[] = {\n" + table + "};\n"
+            "int main(void)\n{\n"
+            "    // clang-format off\n"
+            "    //  a\n"
+            "    {   1   },\n"
+            "    // clang-format on\n"
+            "    return 0;\n}\n"
+        )
+        command = [sys.executable, str(SCRIPT), "--stdin", "--clang-format", str(CLANG_FORMAT)]
+        result = subprocess.run(
+            command, input=source.encode(), capture_output=True, check=True, cwd=STYLE_DIR
+        )
+        self.assertEqual(result.stdout.decode(), expected)
+
+
+if __name__ == "__main__":
+    unittest.main()
