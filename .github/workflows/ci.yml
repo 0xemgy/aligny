@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+      - run: uv run --locked ruff check --output-format github
+      - run: uv run --locked ruff format --check
+
+  test:
+    name: test (${{ matrix.os }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.10", "3.14"]  # oldest supported and newest
+    runs-on: ${{ matrix.os }}
+    env:
+      ALIGNY_REQUIRE_CLANG_FORMAT: "1"  # the real clang-format tests must run, not skip
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: ${{ matrix.python }}
+          enable-cache: true
+      - run: uv sync --locked  # fails if uv.lock is out of date
+      - run: uv run coverage run -m unittest discover -s tests -v
+      - run: uv run coverage combine  # tests also run aligny as separate processes
+      - name: Coverage table in the job summary
+        shell: bash
+        run: uv run coverage report --format=markdown >> "$GITHUB_STEP_SUMMARY"
+      - run: uv run coverage report  # fails below fail_under in pyproject.toml
+
+  # Coverage comment on pull requests and the README badge, without an external service.
+  # On pushes to main the action stores the badge in the python-coverage-comment-action-data
+  # branch; pull requests from forks are tested but get no comment (their token is read-only).
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # push the badge data to the python-coverage-comment-action-data branch
+      pull-requests: write  # post and update the coverage comment
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v10.4.0
+        with:
+          python-version: "3.14"
+          enable-cache: true
+      - run: uv sync --locked
+      - run: uv run coverage run -m unittest discover -s tests
+        env:
+          ALIGNY_REQUIRE_CLANG_FORMAT: "1"
+      - run: uv run coverage combine
+      - uses: py-cov-action/python-coverage-comment-action@v4.7
+        with:
+          GITHUB_TOKEN: ${{ github.token }}
+          MINIMUM_GREEN: 90  # same as fail_under in pyproject.toml
+          MINIMUM_ORANGE: 80

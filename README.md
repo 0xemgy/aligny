@@ -1,0 +1,120 @@
+# aligny
+
+[![CI](https://github.com/0xemgy/aligny/actions/workflows/ci.yml/badge.svg)](https://github.com/0xemgy/aligny/actions/workflows/ci.yml)
+[![Coverage](https://raw.githubusercontent.com/0xemgy/aligny/python-coverage-comment-action-data/badge.svg)](https://github.com/0xemgy/aligny/tree/python-coverage-comment-action-data)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+Aligns C initializer tables inside `// clang-format off` / `// clang-format on`
+regions. Optionally runs clang-format first, so one command formats a whole file.
+[`src/aligny.py`](src/aligny.py) is a single file that needs only the Python standard
+library (3.10 or later): copy it into a project and run it, or install it as the
+`aligny` command.
+
+```c
+static const isr_config_t isr_configs[] = {
+    // clang-format off
+    //  name    , cycle , interrupt
+    {   "10us"  , 10000 , ISR_CONFIG_HANDLE_10US    },
+    {   "100us" , 100000, ISR_CONFIG_HANDLE_100US   },
+    // clang-format on
+};
+```
+
+A region is aligned only if it holds exactly one table: a `// label, label, ...`
+header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Anything else
+is left unchanged. `aligny --help` lists the options.
+
+## Usage
+
+```powershell
+aligny --verbose src/a.c src/b.h                          # align in place
+aligny "src/**/*.c" src/*.h                               # wildcards, also in PowerShell
+aligny --clang-format tools/clang-format.exe src/a.c      # clang-format, then align
+aligny --dry-run src/*.c                                  # check only
+Get-Content src/a.c -Raw | aligny --stdin                 # stdin to stdout
+```
+
+`aligny` is the installed command (`uv tool install .` in this repository); without
+installing, run `python path/to/aligny.py` with the same arguments.
+
+`--dry-run` changes nothing. For each unaligned table it prints a GCC-style
+`FILE:LINE:COLUMN: error: table should be aligned`, pointing at the table's header
+comment. `--verbose` adds one line per file:
+
+```text
+Formatting [1/3] src/a.c ... ERROR (2 tables found)
+src/a.c:29:3: error: table should be aligned
+Formatting [2/3] src/b.c ... OK (1 table found)
+Formatting [3/3] src/c.h ... SKIPPED (0 tables found)
+```
+
+When formatting, `OK` also says how many tables were changed, e.g.
+`OK (3 tables found, 1 aligned)`. All of this goes to stderr, so with `--stdin` stdout
+holds only the formatted source.
+`--tab-width N` sets the tab stops (default 4).
+
+Exit status: `0` success, `1` the dry run found unaligned tables, `2` usage, file or
+clang-format errors.
+
+`--clang-format` is resolved relative to the working directory (and on `PATH` for a
+bare name). clang-format takes its style from the `.clang-format` found from the
+working directory upwards.
+
+## VS Code
+
+With the [Custom Local Formatters](https://marketplace.visualstudio.com/items?itemName=jkillian.custom-local-formatters)
+extension, add this to the workspace `.vscode/settings.json` of the project that uses
+aligny. The command runs in the workspace root; adjust both paths to that project.
+
+```jsonc
+"customLocalFormatters.formatters": [
+    {
+        "command": "python tools/aligny/aligny.py --stdin --clang-format ./tools/clang_format/clang-format.exe",
+        "languages": ["c", "cpp"]
+    }
+],
+"[c]": { "editor.defaultFormatter": "jkillian.custom-local-formatters" },
+"[cpp]": { "editor.defaultFormatter": "jkillian.custom-local-formatters" }
+```
+
+## Development
+
+The project uses [uv](https://docs.astral.sh/uv/). `uv sync` creates `.venv` with aligny
+installed in editable mode and the `dev` tools pinned in `uv.lock` (clang-format for the
+integration tests, coverage, ruff).
+
+```powershell
+uv sync
+uv run python -m unittest discover -s tests -v    # tests
+uv run coverage run -m unittest discover -s tests # tests with coverage, then:
+uv run coverage combine; uv run coverage report   # fails below 90 %
+uv run ruff check                                 # lint
+uv run ruff format                                # format
+```
+
+Coverage also measures aligny when the tests run it as a separate process (`--stdin`,
+real clang-format); `coverage combine` merges those measurements.
+
+The tests that run a real clang-format use `$env:ALIGNY_CLANG_FORMAT` if set,
+otherwise the clang-format next to the running Python (the venv), otherwise `PATH`.
+Without one they are skipped, or fail if `$env:ALIGNY_REQUIRE_CLANG_FORMAT` is `1`
+(set in CI); all other tests mock the clang-format call.
+`tests/data/clang_format/.clang-format` is the project style those tests run with.
+
+Note for that style: with `AlignArrayOfStructures: Left`, clang-format 16 and 17
+indent the markers of a table with two or more rows by 2 instead of `IndentWidth`;
+18 and later use `IndentWidth`. aligny aligns the rows to wherever the marker ends up.
+
+## CI
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs ruff and the tests with
+coverage on Linux and Windows with Python 3.10 and 3.14; each run shows its coverage
+table in the job summary. A separate job uses
+[python-coverage-comment-action](https://github.com/py-cov-action/python-coverage-comment-action)
+to comment the coverage on pull requests and, on `main`, to update the badge in the
+`python-coverage-comment-action-data` branch. No external service is involved.
+Dependabot proposes weekly updates for `uv.lock` and the actions.
+
+## License
+
+[MIT](LICENSE)

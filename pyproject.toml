@@ -1,0 +1,62 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "aligny"
+dynamic = ["version"]
+description = "Align C initializer tables inside clang-format off/on regions"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []  # standard library only
+
+[project.scripts]
+aligny = "aligny:main"
+
+[dependency-groups]
+dev = [
+    "clang-format==23.1.5",  # for the tests that run a real clang-format
+    "coverage[toml]>=7.10",
+    "ruff>=0.14",
+]
+
+[tool.setuptools]
+package-dir = { "" = "src" }
+py-modules = ["aligny"]
+
+[tool.setuptools.dynamic]
+version = { attr = "aligny.__version__" }
+
+[tool.coverage.run]
+source = ["src"]
+branch = true
+relative_files = true  # needed by python-coverage-comment-action in CI
+patch = ["subprocess"]  # also measure aligny when the tests run it as a separate process
+
+[tool.coverage.report]
+fail_under = 90  # currently about 94 %
+show_missing = true
+exclude_also = ['if __name__ == "__main__":']
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "B",    # bugbear: likely bugs
+    "UP",   # pyupgrade: modern syntax for the target version
+    "SIM",  # simplifications
+    "C4",   # comprehensions
+    "PTH",  # pathlib instead of os.path
+    "RUF",  # ruff-specific checks
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E501"]  # expected output is clearer as one string per line

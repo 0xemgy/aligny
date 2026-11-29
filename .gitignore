@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.ruff_cache/
+.venv/
+.vscode/
