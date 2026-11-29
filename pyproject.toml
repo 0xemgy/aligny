@@ -18,7 +18,7 @@ aligny = "aligny:main"
 [dependency-groups]
 dev = [
     "clang-format==23.1.5",  # for the tests that run a real clang-format
-    "coverage>=7.10",
+    "coverage[toml]>=7.10",
     "ruff>=0.14",
 ]
 
