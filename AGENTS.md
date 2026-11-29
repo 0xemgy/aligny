@@ -85,6 +85,33 @@ uv run ruff check; uv run ruff format
 - clang-format quirk: with `AlignArrayOfStructures: Left`, versions 16 and 17 indent the
   markers of a table with 2+ rows by 2 instead of `IndentWidth`; 18+ use `IndentWidth`.
   The quirk test expects the indent per version.
+- Python 3.10 is the floor and is tested in CI: no `tomllib` (that is why the dev group
+  uses `coverage[toml]`), no 3.11+ syntax or stdlib. Before pushing, replay the CI test
+  steps on 3.10, not just the tests:
+  `uv run --isolated --python 3.10 coverage run -m unittest discover -s tests`.
+- When writing expected output in tests, generate it with aligny and check the columns
+  against the rules (e.g. with a small script printing comma positions) instead of
+  counting by hand.
+
+## Workflow and releases
+
+- `main` is the default branch; work on a branch and merge through a pull request once
+  CI is green (lint, tests on Ubuntu and Windows with Python 3.10 and 3.14, coverage).
+- Never delete the `python-coverage-comment-action-data` branch: it holds the coverage
+  badge and is updated by CI on every push to `main`.
+- Release: raise `__version__` in `src/aligny.py` in a pull request, merge it, then on
+  `main` create an annotated tag `vX.Y.Z` and the GitHub release
+  (`gh release create vX.Y.Z --title "aligny X.Y.Z" --notes-file ...`).
+
+## Agent pitfalls (seen in this repo on Windows)
+
+- Do not pass Python source with escapes (`\n`, `\\`, backslash paths) through bash
+  heredocs: they get mangled. Use the Edit tool, or write the script to a file first.
+- In PowerShell, `... | Select-Object -First N` stops the pipeline early, so
+  `$LASTEXITCODE` afterwards is meaningless; check exit codes with a full run.
+  `Get-Content` drops line endings, so compare files as bytes, not via PowerShell strings.
+- `pip install --target` of the clang-format wheel contains a launcher and the real binary
+  (`clang_format/data/bin/clang-format.exe`); use the real one.
 
 ## Conventions
 
