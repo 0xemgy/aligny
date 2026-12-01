@@ -96,12 +96,36 @@ int untouched_outside[] = {1,2,  3};
 { "oops, 2 },
 // clang-format on
 
-/* Blank line inside the table. */
+/* Blank line right after the "off" marker. */
+// clang-format off
+
+// a, b
+{ 1, 2 },
+{ 3, 4 },
+// clang-format on
+
+/* Blank line between the header and the first row. */
+// clang-format off
+// a, b
+
+{ 1, 2 },
+{ 3, 4 },
+// clang-format on
+
+/* Blank line right before the "on" marker. */
+// clang-format off
+// a, b
+{ 1, 2 },
+{ 3, 4 },
+
+// clang-format on
+
+/* Blank lines between rows do not make a table with a bad row conformant. */
 // clang-format off
 // a, b
 { 1, 2 },
 
-{ 3, 4 },
+{ 3 },
 // clang-format on
 
 /* Trailing block comment after a row (only "//" comments are allowed). */
