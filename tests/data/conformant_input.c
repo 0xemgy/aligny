@@ -92,3 +92,18 @@ static const mode_t modes[] = {
     { "run", F_LOW | F_HIGH },//fast
     // clang-format on
 };
+
+/* 9. Blank lines between rows are kept (whitespace-only ones are emptied); the
+ *    rows around them are aligned as one table. */
+static const gpio_t gpios[] = {
+    // clang-format off
+    // pin, mode
+    { 1, OUT },
+    { 12, IN },
+	
+    { 3, IN_PULLUP }, // button
+
+
+    { 4, OUT },
+    // clang-format on
+};

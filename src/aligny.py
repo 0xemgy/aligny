@@ -8,7 +8,8 @@ it holds exactly one table of this form (anything else is left unchanged):
     // label, label, ...          header: one label per column
     { value, value, ... },        positional rows, or
     [KEY] = { value, value, ... },  designated rows; every row ends with ","
-                                  (optionally followed by a "// ..." comment)
+                                  (optionally followed by a "// ..." comment);
+                                  blank lines may separate rows
     // clang-format on
 
 Rows are indented like the "off" marker, and the first value sits on the next tab
@@ -433,13 +434,24 @@ def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
 # --------------------------------------------------------------------------- regions
 
 
+def is_blank(line: str) -> bool:
+    return not split_eol(line)[0].strip()
+
+
 def format_region(lines: list[str], base: int, tab_width: int) -> list[str] | None:
-    """Align the table between two markers; None if it is not a conformant table."""
-    table = parse_table(lines)
+    """Align the table between two markers; None if it is not a conformant table.
+
+    Blank lines are allowed between two rows only (not before the header, between
+    the header and the first row, or after the last row); they are kept, emptied.
+    """
+    blanks = [k for k, line in enumerate(lines) if is_blank(line)]
+    if any(k <= 1 or k == len(lines) - 1 for k in blanks):
+        return None
+    table = parse_table([line for line in lines if not is_blank(line)])
     if table is None:
         return None
-    formatted = layout_table(table, base, tab_width)
-    return [text + split_eol(line)[1] for text, line in zip(formatted, lines, strict=True)]
+    formatted = iter(layout_table(table, base, tab_width))
+    return [("" if is_blank(line) else next(formatted)) + split_eol(line)[1] for line in lines]
 
 
 def format_source(text: str, tab_width: int = DEFAULT_TAB_WIDTH) -> str:

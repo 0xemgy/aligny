@@ -20,9 +20,12 @@ A region holds exactly one table: a `// label, label, ...` header, then single-l
 that all end with `,` (optionally followed by a `// ...` comment), all positional
 `{ ... },` or all designated `[KEY] = { ... },`, with the same number of columns.
 The header has one label per column; designated tables may have one extra leading label
-for the key. Blank lines, `/* */` after a row, multi-line rows, `{}`, `{ 1, }`,
-declarations inside the region, nested `off` markers and an `off` without `on` make the
-region (or the rest of the file) non-conformant.
+for the key. Blank (or whitespace-only) lines are allowed between two rows only; they
+are kept, emptied to their line ending, and the rows around them form one table.
+Blank lines after `off`, between header and first row or before `on`, `/* */` after a
+row, multi-line rows, `{}`, `{ 1, }`, declarations inside the region, nested `off`
+markers and an `off` without `on` make the region (or the rest of the file)
+non-conformant.
 
 Cells may be plain values, nested lists `{ a, b }` (same item count in every row of the
 column, items aligned) or nested designators `{ .member = value }` (every row of the

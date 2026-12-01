@@ -165,6 +165,21 @@ class RegionTests(unittest.TestCase):
         expected = "// clang-format off\n//  a\n{   1   },\n// clang-format on\n"
         self.assertEqual(format_source(complete + unmatched), expected + unmatched)
 
+    def test_blank_lines_between_rows_are_kept_and_emptied(self) -> None:
+        source = "// clang-format off\n// a\n{1},\n  \t\r\n\n{22},\n// clang-format on\n"
+        expected = "// clang-format off\n//  a\n{   1   },\n\r\n\n{   22  },\n// clang-format on\n"
+        self.assertEqual(format_source(source), expected)  # each blank line keeps its line ending
+
+    def test_blank_lines_at_the_edges_are_not_conformant(self) -> None:
+        for lines in (
+            ["", "// a", "{1},", "{2},"],
+            ["// a", "", "{1},", "{2},"],
+            ["// a", "{1},", "{2},", " "],
+        ):
+            with self.subTest(lines=lines):
+                source = "\n".join(["// clang-format off", *lines, "// clang-format on", ""])
+                self.assertEqual(align_tables(source), (source, []))
+
 
 class NewlineTests(unittest.TestCase):
     def test_crlf_and_missing_final_newline(self) -> None:

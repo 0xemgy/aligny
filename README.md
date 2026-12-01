@@ -21,8 +21,9 @@ static const isr_config_t isr_configs[] = {
 ```
 
 A region is aligned only if it holds exactly one table: a `// label, label, ...`
-header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Anything else
-is left unchanged. `aligny --help` lists the options.
+header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Blank lines may
+separate rows (they are kept), but not follow the `off` marker or the header, or
+precede the `on` marker. Anything else is left unchanged. `aligny --help` lists the options.
 
 ## Usage
 
