@@ -19,8 +19,10 @@ Context for coding agents working on aligny. User-facing usage is in
 A region holds exactly one table: a `// label, label, ...` header, then single-line rows
 that all end with `,` (optionally followed by a `// ...` comment), all positional
 `{ ... },` or all designated `[KEY] = { ... },`, with the same number of columns.
-The header has one label per column; designated tables may have one extra leading label
-for the key. Blank (or whitespace-only) lines are allowed between two rows only; they
+The header has one label per column, or one label per item of every nested-list column
+(all or nothing); designated tables may have one extra leading label for the key. When
+"key + one per column" and "one per item" give the same count, the key reading wins
+(it was there first). Blank (or whitespace-only) lines are allowed between two rows only; they
 are kept, emptied to their line ending, and the rows around them form one table.
 Blank lines after `off`, between header and first row or before `on`, `/* */` after a
 row, multi-line rows, `{}`, `{ 1, }`, declarations inside the region, nested `off`
@@ -29,7 +31,11 @@ non-conformant.
 
 Cells may be plain values, nested lists `{ a, b }` (same item count in every row of the
 column, items aligned) or nested designators `{ .member = value }` (every row of the
-column must use them, always in braces; one member per cell).
+column must use them, always in braces; one member per cell). Any of these may be led by
+a designator, `.member = value` or `[i] = value`, if every row of the column uses the
+same one; different members per row (unions) must use `{ .member = value }`. Items of a
+nested list are plain text: chained designators such as `.get.digital = x` pass as
+items, but a simple `.get = x` next to other items is rejected.
 
 ## Alignment rules (the user's spec; keep them)
 
@@ -47,6 +53,11 @@ column must use them, always in braces; one member per cell).
   is a tab stop (indent 2 or 6 with width 4). This was checked and decided; see git history.
 - Nested `{ .member = value }`: `=` at least one space after the widest member (not
   inclusive, unlike top-level `]=`), inner `}` inclusive.
+- Designated cells: `.member = ` (one space around `=`) leads the cell at the column
+  start; the value after it is aligned as if its column started there.
+- Per-item header labels: the first label starts at the column start (above the
+  designator or `{`, like a single label), each later label above its item; an item
+  position is widened so its label fits, with the comma touching the label as in lists.
 - Trailing `//` comments of rows start on a shared tab stop at least one space after `},`.
 - Rows get the indentation of the `off` marker, whatever indentation they had.
 

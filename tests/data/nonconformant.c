@@ -50,7 +50,7 @@ int untouched_outside[] = {1,2,  3};
 { "door", 1u },
 // clang-format on
 
-/* Nested designators without braces, even if every row has one. */
+/* Designated cells naming different members in one column (use braces for unions). */
 // clang-format off
 // name, value
 { "temp", .analog = 21.5f },
@@ -150,6 +150,24 @@ int untouched_outside[] = {1,2,  3};
 // clang-format off
 // a, b, c
 { 1, , 3 },
+// clang-format on
+
+/* Designated cell without a value. */
+// clang-format off
+// name, value
+{ "temp", .analog = },
+// clang-format on
+
+/* Two designators in one cell. */
+// clang-format off
+// name, value
+{ "temp", .a = .b = 1 },
+// clang-format on
+
+/* Header fits neither one label per column nor one label per list item. */
+// clang-format off
+// a, x, y
+{ 1, { 2, 3, 4 } },
 // clang-format on
 
 /* Scalar designated value instead of braces. */

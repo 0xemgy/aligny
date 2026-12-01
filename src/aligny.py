@@ -5,7 +5,7 @@ This is a focused table formatter, not a C parser. A region is formatted only if
 it holds exactly one table of this form (anything else is left unchanged):
 
     // clang-format off
-    // label, label, ...          header: one label per column
+    // label, label, ...          header: one label per column (or per list item)
     { value, value, ... },        positional rows, or
     [KEY] = { value, value, ... },  designated rows; every row ends with ","
                                   (optionally followed by a "// ..." comment);
@@ -19,7 +19,8 @@ cell of their column, header labels included, and every comma is followed by
 exactly one space. A column may hold nested designated initializers, written
 ``{ .member = value }`` in every row; their "=" and "}" are aligned as well. It
 may also hold nested lists ``{ a, b }`` with the same number of items in every
-row; their items are aligned.
+row; their items are aligned, and the header may label each item. A designator
+shared by every row of a column (``.config = value``) leads its cells.
 
 With ``--clang-format EXE`` the input is passed through clang-format first, so one
 command can serve as the editor's formatter.
@@ -78,16 +79,37 @@ class NestedList:
     items: list[str]
 
 
-Cell = str | Member | NestedList
+Value = str | Member | NestedList
 
 
-def cell_shape(cell: Cell) -> tuple[str, int]:
-    """Cells of one column must share a shape: plain, member, or a list of equal length."""
+@dataclass
+class DesignatedCell:
+    """A cell with a designator, such as ``.config = { 1, 2 }``."""
+
+    designator: str  # ".config" or "[0]"
+    value: Value
+
+
+Cell = Value | DesignatedCell
+
+
+def cell_shape(cell: Cell) -> tuple[str | int, ...]:
+    """Cells of one column must share a shape: plain, member, or a list of equal length,
+    and the same designator, if any."""
+    if isinstance(cell, DesignatedCell):
+        return (cell.designator, *cell_shape(cell.value))
     if isinstance(cell, Member):
         return ("member", 1)
     if isinstance(cell, NestedList):
         return ("list", len(cell.items))
     return ("plain", 0)
+
+
+def item_count(cell: Cell) -> int:
+    """How many header labels a column takes when it is labelled per item."""
+    if isinstance(cell, DesignatedCell):
+        return item_count(cell.value)
+    return len(cell.items) if isinstance(cell, NestedList) else 1
 
 
 @dataclass
@@ -110,7 +132,7 @@ class TableInfo:
 
 @dataclass
 class Table:
-    labels: list[str]  # one header label per value column
+    labels: list[list[str]]  # per value column: one label, or one per nested-list item
     key_label: str | None  # extra leading header label for the designator column
     rows: list[Row]
 
@@ -268,13 +290,22 @@ def is_braced(value: str) -> bool:
 
 
 def parse_cell(value: str) -> Cell | None:
-    """Keep a plain cell as text; parse ``{ .member = value }`` and ``{ a, b }``.
+    """Parse a cell: a value, optionally designated as in ``.config = value``."""
+    match = NESTED_DESIGNATOR_RE.match(value)
+    if match is None:
+        return parse_value(value)
+    inner = parse_value(value[match.end() :].strip())
+    return None if inner is None else DesignatedCell(value[: match.end() - 1].strip(), inner)
 
-    Returns None for what is not supported: a designator without braces
-    (``.member = value``), several designators in one cell, deeper nested
+
+def parse_value(value: str) -> Value | None:
+    """Keep a plain value as text; parse ``{ .member = value }`` and ``{ a, b }``.
+
+    Returns None for what is not supported: a missing value, a second designator
+    (``.a = .b = 1``), several designators in one pair of braces, deeper nested
     designators, and empty or trailing-comma lists such as ``{}`` or ``{ 1, }``.
     """
-    if NESTED_DESIGNATOR_RE.match(value):
+    if not value or NESTED_DESIGNATOR_RE.match(value):
         return None
     if not is_braced(value):
         return value
@@ -296,7 +327,8 @@ def parse_cells(rows: list[Row]) -> bool:
     """Parse every row's cells in place; False if a column is not consistent.
 
     A column must hold the same kind of cell in every row: plain values,
-    ``{ .member = value }`` or nested lists with the same number of items.
+    ``{ .member = value }`` or nested lists with the same number of items, each
+    with the same designator (``.config = ...``) or none.
     """
     for row in rows:
         cells = [parse_cell(value) if isinstance(value, str) else value for value in row.values]
@@ -321,10 +353,31 @@ def parse_table(lines: list[str]) -> Table | None:
         return None
     if not parse_cells(rows):
         return None
-    if len(header) == ncols:
-        return Table(header, None, rows)
-    if designated and len(header) == ncols + 1:
-        return Table(header[1:], header[0], rows)
+    labels = assign_labels(header, [item_count(cell) for cell in rows[0].values], designated)
+    if labels is None:
+        return None
+    key_label, column_labels = labels
+    return Table(column_labels, key_label, rows)
+
+
+def assign_labels(
+    header: list[str], counts: list[int], designated: bool
+) -> tuple[str | None, list[list[str]]] | None:
+    """Split the header labels over the columns, or return None if they do not fit.
+
+    Every column gets one label, or every nested-list column gets one label per item
+    (``counts``); designated tables may have an extra leading label for the key. The
+    first reading that fits wins, so when "key + one per column" and "one per item"
+    have the same number of labels, the header is read as the former.
+    """
+    for per_item in (False, True):
+        sizes = counts if per_item else [1] * len(counts)
+        for keyed in (False, True) if designated else (False,):
+            if len(header) != keyed + sum(sizes):
+                continue
+            labels = iter(header[keyed:])
+            columns = [[next(labels) for _ in range(size)] for size in sizes]
+            return (header[0] if keyed else None), columns
     return None
 
 
@@ -340,9 +393,33 @@ def pad(text: str, column: int) -> str:
     return text + " " * (column - len(text))
 
 
-def render_list_column(lists: list[NestedList]) -> list[str]:
-    """Render ``{ a, b }`` cells with each item padded to the widest item in its position."""
+def list_widths(lists: list[NestedList], labels: list[str], lead: int) -> list[int]:
+    """Width of each item position: its widest item, with room for per-item labels.
+
+    The first label starts at the column start, ``lead`` characters before the "{"
+    (the designator, if any); every later label sits above its item.
+    """
     widths = [max(len(cells.items[k]) for cells in lists) for k in range(len(lists[0].items))]
+    if len(labels) > 1:
+        widths[0] = max(widths[0], len(labels[0]) - lead - len("{ "))
+        widths[1:] = [max(width, len(label)) for width, label in zip(widths[1:], labels[1:], strict=True)]
+    return widths
+
+
+def list_header(labels: list[str], widths: list[int], lead: int) -> str:
+    """The header text of a nested-list column: one label, or one label above each item."""
+    text = labels[0]
+    if len(labels) == 1:
+        return text
+    offset = lead + len("{ ")
+    for label, width in zip(labels[1:], widths[:-1], strict=True):
+        offset += width + len(", ")
+        text = pad(text + ",", offset) + label
+    return text
+
+
+def render_list_column(lists: list[NestedList], widths: list[int]) -> list[str]:
+    """Render ``{ a, b }`` cells with each item padded to the width of its position."""
     last = len(widths) - 1
     return [
         "{ "
@@ -355,18 +432,36 @@ def render_list_column(lists: list[NestedList]) -> list[str]:
     ]
 
 
-def render_column(cells: list[Cell], start: int, tab_width: int) -> list[str]:
-    """Render one column's cells starting at ``start``.
+def render_column(cells: list[Cell], labels: list[str], start: int, tab_width: int) -> tuple[list[str], str]:
+    """Render one column's cells starting at ``start``, and its header text.
+
+    A designator shared by the column (``.config = ``) leads every cell. Nested
+    lists get their items aligned and one space inside each brace.
+    """
+    prefix = ""
+    if isinstance(cells[0], DesignatedCell):
+        prefix = cells[0].designator + " = "
+    values = [cell.value if isinstance(cell, DesignatedCell) else cell for cell in cells]
+    if isinstance(values[0], NestedList):
+        lists = [value for value in values if isinstance(value, NestedList)]
+        widths = list_widths(lists, labels, len(prefix))
+        texts = render_list_column(lists, widths)
+        header = list_header(labels, widths, len(prefix))
+    else:
+        texts = render_values(values, start + len(prefix), tab_width)
+        header = labels[0]
+    return [prefix + text for text in texts], header
+
+
+def render_values(values: list[Value], start: int, tab_width: int) -> list[str]:
+    """Render plain values as they are, and ``{ .member = value }`` cells aligned.
 
     Members are aligned among themselves: "=" one space or more after the widest
     designator on a tab stop, "}" on the tab stop at or after the widest value.
-    Nested lists get their items aligned and one space inside each brace.
     """
-    if isinstance(cells[0], NestedList):
-        return render_list_column([cell for cell in cells if isinstance(cell, NestedList)])
-    members = [cell for cell in cells if isinstance(cell, Member)]
+    members = [value for value in values if isinstance(value, Member)]
     if not members:
-        return [str(cell) for cell in cells]
+        return [str(value) for value in values]
     eq_col = tab_stop(start + len("{ ") + max(len(m.designator) for m in members) + 1, tab_width)
     brace_col = tab_stop(eq_col + len("= ") + max(len(m.value) for m in members), tab_width)
     return [
@@ -395,12 +490,14 @@ def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
     starts: list[int] = []
     commas: list[int] = []
     columns: list[list[str]] = []
+    headers: list[str] = []
     start = first_col
-    for k, label in enumerate(table.labels):
-        cells = render_column([row.values[k] for row in table.rows], start, tab_width)
-        end = tab_stop(start + max(len(label), *map(len, cells)), tab_width)
+    for k, labels in enumerate(table.labels):
+        cells, header = render_column([row.values[k] for row in table.rows], labels, start, tab_width)
+        end = tab_stop(start + max(len(header), *map(len, cells)), tab_width)
         starts.append(start)
         columns.append(cells)
+        headers.append(header)
         if k < len(table.labels) - 1:
             commas.append(end)
             start = end + len(", ")
@@ -428,7 +525,7 @@ def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
         pad(body, comment_col) + row.comment if row.comment else body
         for body, row in zip(bodies, table.rows, strict=True)
     ]
-    return [render(header_lead, table.labels), *rows]
+    return [render(header_lead, headers), *rows]
 
 
 # --------------------------------------------------------------------------- regions
