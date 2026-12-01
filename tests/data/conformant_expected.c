@@ -107,3 +107,32 @@ static const gpio_t gpios[] = {
     {   4   , OUT       },
     // clang-format on
 };
+
+/* 10. Designated cells: every row of a column uses the same designator, which leads
+ *     the aligned value (plain, nested list or nested designator). */
+static const channel_t channels[] = {
+    // clang-format off
+    //  name, limits                , gain      , value
+    {   "a" , .limits = { 0,   100 }, .gain = 1 , .value = { .analog    = 1.5f  }   },
+    {   "bb", .limits = { -40, 85  }, .gain = 12, .value = { .digital   = 1u    }   },
+    // clang-format on
+};
+
+/* 11. One header label per nested-list item: the first label starts at the column
+ *     start, later ones sit above their items; items are widened to fit labels. */
+static const io_config_t io_configs[IO_HANDLE_MAX] = {
+  // clang-format off
+  //                    name    , .getter is_used,   get,                      handle           , initial_value             , range min, max
+  [IO_HANDLE_START] = { "START" , .getter = { false, .get.digital = DONT_CARE, H_NONE         } , { .digital    = 0u    }   , { 0,       1   }  },
+  [IO_HANDLE_SPEED] = { "SPEED" , .getter = { true,  .get.analog = speed_get,  H_SPEED_SENSOR } , { .analog     = 0.0f  }   , { -100,    100 }  },
+  // clang-format on
+};
+
+/* 11a. Per-item labels with a label for the key column. */
+static const range_t ranges[] = {
+    // clang-format off
+    // key  ,   name    , lo,   hi
+    [R_A]   = { "a"     , { 1,  2    }  },
+    [R_LONG]= { "long"  , { 10, 2000 }  },
+    // clang-format on
+};

@@ -144,6 +144,23 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual(format_source(source), expected)
 
+    def test_header_may_label_each_list_item(self) -> None:
+        # "x" starts with the column (above "{"), "y" sits above the second item.
+        source = "// clang-format off\n// a, x, y\n{ 1, { 2, 3 } },\n// clang-format on\n"
+        expected = "// clang-format off\n//  a   , x,   y\n{   1   , { 2, 3 }  },\n// clang-format on\n"
+        self.assertEqual(format_source(source), expected)
+
+    def test_key_label_wins_when_the_label_count_is_ambiguous(self) -> None:
+        # Three labels fit "key + one per column" and "one per item": the former wins.
+        source = "// clang-format off\n// k, a, list\n[K] = { 1, { 2, 3 } },\n// clang-format on\n"
+        expected = "// clang-format off\n// k,   a   , list\n[K] = { 1   , { 2, 3 }  },\n// clang-format on\n"
+        self.assertEqual(format_source(source), expected)
+
+    def test_designated_cells_keep_their_designator(self) -> None:
+        source = "// clang-format off\n// a, list\n{ .a=1, .list ={2,3} },\n// clang-format on\n"
+        expected = "// clang-format off\n//  a       , list\n{   .a = 1  , .list = { 2, 3 }  },\n// clang-format on\n"
+        self.assertEqual(format_source(source), expected)
+
     def test_designated_rows_never_get_extra_equals(self) -> None:
         source = "// clang-format off\n// v\n[A]={1},\n// clang-format on\n"
         expected = "// clang-format off\n//      v\n[A] = { 1   },\n// clang-format on\n"

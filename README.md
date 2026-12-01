@@ -23,7 +23,19 @@ static const isr_config_t isr_configs[] = {
 A region is aligned only if it holds exactly one table: a `// label, label, ...`
 header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Blank lines may
 separate rows (they are kept), but not follow the `off` marker or the header, or
-precede the `on` marker. Anything else is left unchanged. `aligny --help` lists the options.
+precede the `on` marker. Cells may be nested lists `{ a, b }`, nested designators
+`{ .member = value }`, or carry a designator `.member = value` that is the same in every
+row of the column. The header has one label per column, or one per nested-list item:
+
+```c
+    // clang-format off
+    //  name    , .limits min,     max
+    {   "temp"  , .limits = { -40, 125  }   },
+    {   "rpm"   , .limits = { 0,   8000 }   },
+    // clang-format on
+```
+
+Anything else is left unchanged. `aligny --help` lists the options.
 
 ## Usage
 
