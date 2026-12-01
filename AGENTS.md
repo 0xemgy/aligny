@@ -55,9 +55,18 @@ items, but a simple `.get = x` next to other items is rejected.
   inclusive, unlike top-level `]=`), inner `}` inclusive.
 - Designated cells: `.member = ` (one space around `=`) leads the cell at the column
   start; the value after it is aligned as if its column started there.
-- Per-item header labels: the first label starts at the column start (above the
-  designator or `{`, like a single label), each later label above its item; an item
-  position is widened so its label fits, with the comma touching the label as in lists.
+- Per-item header labels switch the table to "braced rows" (the user specified this by
+  hand in `conformant_expected.c` case 11): every braced cell (list or
+  `{ .member = value }`, designated or not) is laid out like a row. `.config` then
+  `=` on the inclusive tab stop (`.p=` may touch), `= {`, first item on the next tab stop;
+  each item's comma and the closing `}` on the inclusive tab stop after the widest
+  entry of that position, label included; next item two columns after the comma.
+  Designated items (`.get.digital = x`, chains allowed) get `=` on the inclusive tab
+  stop after the widest designator, value one space after. Labels sit above their
+  items and header commas above the row commas; a first label starting with the
+  column's designator (`.config is_used`) puts that word above the designator. Plain
+  designated cells get `=` on the inclusive tab stop too. With one label per column,
+  everything stays compact as above.
 - Trailing `//` comments of rows start on a shared tab stop at least one space after `},`.
 - Rows get the indentation of the `off` marker, whatever indentation they had.
 

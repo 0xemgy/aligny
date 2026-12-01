@@ -145,9 +145,27 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(format_source(source), expected)
 
     def test_header_may_label_each_list_item(self) -> None:
-        # "x" starts with the column (above "{"), "y" sits above the second item.
+        # The list is laid out like a row: items on tab stops, labels above them.
         source = "// clang-format off\n// a, x, y\n{ 1, { 2, 3 } },\n// clang-format on\n"
-        expected = "// clang-format off\n//  a   , x,   y\n{   1   , { 2, 3 }  },\n// clang-format on\n"
+        expected = (
+            "// clang-format off\n//  a   ,   x   , y\n{   1   , { 2   , 3 }   },\n// clang-format on\n"
+        )
+        self.assertEqual(format_source(source), expected)
+
+    def test_per_item_equals_signs_follow_the_inclusive_rule(self) -> None:
+        # ".p" and ".q.rst" end on stops 12 and 28, so "=" touches them; ".q.r" is padded.
+        # The first label ".p x" puts ".p" above the designator and "x" above the item.
+        source = (
+            "// clang-format off\n// a, .p x, y, z\n"
+            "{ 1, .p = { 2, .q.r = 3 }, {.m=4} },\n{ 1, .p = { 2, .q.rst = 3 }, {.m=4} },\n"
+            "// clang-format on\n"
+        )
+        expected = (
+            "// clang-format off\n//  a   , .p    x   , y             ,   z\n"
+            "{   1   , .p= { 2   , .q.r  = 3 }   , { .m  = 4 }   },\n"
+            "{   1   , .p= { 2   , .q.rst= 3 }   , { .m  = 4 }   },\n"
+            "// clang-format on\n"
+        )
         self.assertEqual(format_source(source), expected)
 
     def test_key_label_wins_when_the_label_count_is_ambiguous(self) -> None:

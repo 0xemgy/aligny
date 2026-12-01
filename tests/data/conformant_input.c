@@ -118,14 +118,15 @@ static const channel_t channels[] = {
     // clang-format on
 };
 
-/* 11. One header label per nested-list item: the first label starts at the column
- *     start, later ones sit above their items; items are widened to fit labels. */
+/* 11. One header label per nested-list item: braced cells are laid out like rows,
+ *     items on tab stops, labels above their items (".getter is_used" is split),
+ *     "=" of item designators and "}" on tab stops, touching if they fit. */
 static const io_config_t io_configs[IO_HANDLE_MAX] = {
-  // clang-format off
-  // name, .getter is_used, get, handle, initial_value, range min, max
-  [IO_HANDLE_START] = { "START", .getter = { false, .get.digital = DONT_CARE, H_NONE }, { .digital = 0u }, { 0, 1 } },
-  [IO_HANDLE_SPEED] = { "SPEED", .getter = { true, .get.analog = speed_get, H_SPEED_SENSOR }, { .analog = 0.0f }, { -100, 100 } },
-  // clang-format on
+    // clang-format off
+    // name, .getter is_used, get, handle, initial_value, range min, max
+    [IO_HANDLE_START] = { "START", .getter = { false, .get.digital = DONT_CARE, H_NONE }, { .digital = 0u }, { 0, 1 } },
+    [IO_HANDLE_SPEED] = { "SPEED", .getter = { true, .get.analog = speed_get, H_SPEED_SENSOR }, { .analog = 0.0f }, { -100, 100 } },
+    // clang-format on
 };
 
 /* 11a. Per-item labels with a label for the key column. */
