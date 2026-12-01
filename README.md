@@ -25,13 +25,14 @@ header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Blank line
 separate rows (they are kept), but not follow the `off` marker or the header, or
 precede the `on` marker. Cells may be nested lists `{ a, b }`, nested designators
 `{ .member = value }`, or carry a designator `.member = value` that is the same in every
-row of the column. The header has one label per column, or one per nested-list item:
+row of the column. The header has one label per column, or one per nested-list item;
+then braced cells are laid out like rows, with their items on tab stops:
 
 ```c
     // clang-format off
-    //  name    , .limits min,     max
-    {   "temp"  , .limits = { -40, 125  }   },
-    {   "rpm"   , .limits = { 0,   8000 }   },
+    //  name    , .limits       min , max
+    {   "temp"  , .limits   = { -40 , 125   }   },
+    {   "rpm"   , .limits   = { 0   , 8000  }   },
     // clang-format on
 ```
 

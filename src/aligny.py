@@ -19,7 +19,8 @@ cell of their column, header labels included, and every comma is followed by
 exactly one space. A column may hold nested designated initializers, written
 ``{ .member = value }`` in every row; their "=" and "}" are aligned as well. It
 may also hold nested lists ``{ a, b }`` with the same number of items in every
-row; their items are aligned, and the header may label each item. A designator
+row; their items are aligned. The header may label each item instead; then braced
+cells are laid out like rows, with their items on tab stops. A designator
 shared by every row of a column (``.config = value``) leads its cells.
 
 With ``--clang-format EXE`` the input is passed through clang-format first, so one
@@ -54,6 +55,8 @@ ON_RE = re.compile(r"^[ \t]*//\s*clang-format\s+on\b")
 LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
 HEADER_RE = re.compile(r"^\s*//(.*)$")
 NESTED_DESIGNATOR_RE = re.compile(r"^(?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])\s*=(?!=)")
+# A list item's designator, possibly chained: ".get.digital = x", "[0].a = x".
+ITEM_DESIGNATOR_RE = re.compile(r"^((?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])+)\s*=(?!=)\s*")
 
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
@@ -135,6 +138,7 @@ class Table:
     labels: list[list[str]]  # per value column: one label, or one per nested-list item
     key_label: str | None  # extra leading header label for the designator column
     rows: list[Row]
+    per_item: bool = False  # the header labels every nested-list item
 
     @property
     def designated(self) -> bool:
@@ -356,13 +360,13 @@ def parse_table(lines: list[str]) -> Table | None:
     labels = assign_labels(header, [item_count(cell) for cell in rows[0].values], designated)
     if labels is None:
         return None
-    key_label, column_labels = labels
-    return Table(column_labels, key_label, rows)
+    key_label, column_labels, per_item = labels
+    return Table(column_labels, key_label, rows, per_item)
 
 
 def assign_labels(
     header: list[str], counts: list[int], designated: bool
-) -> tuple[str | None, list[list[str]]] | None:
+) -> tuple[str | None, list[list[str]], bool] | None:
     """Split the header labels over the columns, or return None if they do not fit.
 
     Every column gets one label, or every nested-list column gets one label per item
@@ -377,7 +381,7 @@ def assign_labels(
                 continue
             labels = iter(header[keyed:])
             columns = [[next(labels) for _ in range(size)] for size in sizes]
-            return (header[0] if keyed else None), columns
+            return (header[0] if keyed else None), columns, per_item
     return None
 
 
@@ -393,33 +397,9 @@ def pad(text: str, column: int) -> str:
     return text + " " * (column - len(text))
 
 
-def list_widths(lists: list[NestedList], labels: list[str], lead: int) -> list[int]:
-    """Width of each item position: its widest item, with room for per-item labels.
-
-    The first label starts at the column start, ``lead`` characters before the "{"
-    (the designator, if any); every later label sits above its item.
-    """
+def render_list_column(lists: list[NestedList]) -> list[str]:
+    """Render ``{ a, b }`` cells with each item padded to the widest item in its position."""
     widths = [max(len(cells.items[k]) for cells in lists) for k in range(len(lists[0].items))]
-    if len(labels) > 1:
-        widths[0] = max(widths[0], len(labels[0]) - lead - len("{ "))
-        widths[1:] = [max(width, len(label)) for width, label in zip(widths[1:], labels[1:], strict=True)]
-    return widths
-
-
-def list_header(labels: list[str], widths: list[int], lead: int) -> str:
-    """The header text of a nested-list column: one label, or one label above each item."""
-    text = labels[0]
-    if len(labels) == 1:
-        return text
-    offset = lead + len("{ ")
-    for label, width in zip(labels[1:], widths[:-1], strict=True):
-        offset += width + len(", ")
-        text = pad(text + ",", offset) + label
-    return text
-
-
-def render_list_column(lists: list[NestedList], widths: list[int]) -> list[str]:
-    """Render ``{ a, b }`` cells with each item padded to the width of its position."""
     last = len(widths) - 1
     return [
         "{ "
@@ -432,25 +412,89 @@ def render_list_column(lists: list[NestedList], widths: list[int]) -> list[str]:
     ]
 
 
-def render_column(cells: list[Cell], labels: list[str], start: int, tab_width: int) -> tuple[list[str], str]:
+def render_column(
+    cells: list[Cell], labels: list[str], start: int, tab_width: int, per_item: bool
+) -> tuple[list[str], str]:
     """Render one column's cells starting at ``start``, and its header text.
 
-    A designator shared by the column (``.config = ``) leads every cell. Nested
-    lists get their items aligned and one space inside each brace.
+    A designator shared by the column (``.config = ``) leads every cell. With
+    per-item labels, braced cells are laid out like rows of their own; otherwise
+    nested lists get their items aligned and one space inside each brace.
     """
-    prefix = ""
-    if isinstance(cells[0], DesignatedCell):
-        prefix = cells[0].designator + " = "
+    designator = cells[0].designator if isinstance(cells[0], DesignatedCell) else None
     values = [cell.value if isinstance(cell, DesignatedCell) else cell for cell in cells]
+    if per_item and isinstance(values[0], NestedList | Member):
+        return render_braced_rows(designator, values, labels, start, tab_width)
+    prefix = ""
+    if designator is not None:
+        eq_col = tab_stop(start + len(designator), tab_width) if per_item else start + len(designator) + 1
+        prefix = pad(designator, eq_col - start) + "= "
     if isinstance(values[0], NestedList):
-        lists = [value for value in values if isinstance(value, NestedList)]
-        widths = list_widths(lists, labels, len(prefix))
-        texts = render_list_column(lists, widths)
-        header = list_header(labels, widths, len(prefix))
+        texts = render_list_column([value for value in values if isinstance(value, NestedList)])
     else:
         texts = render_values(values, start + len(prefix), tab_width)
-        header = labels[0]
-    return [prefix + text for text in texts], header
+    return [prefix + text for text in texts], labels[0]
+
+
+def split_item(item: str) -> tuple[str | None, str]:
+    """Split ``.get.digital = x`` into its designator and value; plain items have none."""
+    match = ITEM_DESIGNATOR_RE.match(item)
+    return (match[1].strip(), item[match.end() :]) if match else (None, item)
+
+
+def align_item_designators(items: list[str], start: int, tab_width: int) -> list[str]:
+    """Put "=" of designated items on the tab stop at or after the widest designator."""
+    parts = [split_item(item) for item in items]
+    designators = [designator for designator, _ in parts if designator is not None]
+    if len(designators) < len(parts):
+        return items
+    eq_col = tab_stop(start + max(map(len, designators)), tab_width)
+    return [pad(designator or "", eq_col - start) + "= " + value for designator, value in parts]
+
+
+def render_braced_rows(
+    designator: str | None, values: list[Value], labels: list[str], start: int, tab_width: int
+) -> tuple[list[str], str]:
+    """Lay out braced cells like table rows, for headers that label every item.
+
+    ``.config = {`` follows the row rules: "=" on the tab stop at or after the
+    designator, then "= {" and the first item on the next tab stop. Items start on
+    tab stops; commas, "}" and the "=" of designated items (``.get.digital = x``)
+    sit on the tab stop at or after the widest entry, label included. Labels sit
+    above their items; a first label that starts with the column's designator
+    (``.config is_used``) puts that word above the designator.
+    """
+    rows = [
+        value.items if isinstance(value, NestedList) else [f"{value.designator} = {value.value}"]
+        for value in values
+    ]
+    lines = [""] * len(rows)
+    header = ""
+    first_label = labels[0]
+    brace_col = start
+    if designator is not None:
+        eq_col = tab_stop(start + len(designator), tab_width)
+        lines = [pad(designator, eq_col - start) + "= "] * len(rows)
+        brace_col = eq_col + len("= ")
+        word, _, rest = first_label.partition(" ")
+        if word == designator and rest.strip():
+            header, first_label = word, rest.strip()
+    lines = [pad(line, brace_col - start) + "{" for line in lines]
+    item_col = tab_stop(brace_col + len("{ "), tab_width)
+    last = len(labels) - 1
+    for k, label in enumerate([first_label, *labels[1:]]):
+        texts = align_item_designators([row[k] for row in rows], item_col, tab_width)
+        end = tab_stop(item_col + max(len(label), *map(len, texts)), tab_width)
+        mark = "," if k < last else "}"
+        lines = [
+            pad(pad(line, item_col - start) + text, end - start) + mark
+            for line, text in zip(lines, texts, strict=True)
+        ]
+        header = pad(header, item_col - start) + label
+        if k < last:
+            header = pad(header, end - start) + ","
+        item_col = end + len(", ")
+    return lines, header
 
 
 def render_values(values: list[Value], start: int, tab_width: int) -> list[str]:
@@ -493,7 +537,9 @@ def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
     headers: list[str] = []
     start = first_col
     for k, labels in enumerate(table.labels):
-        cells, header = render_column([row.values[k] for row in table.rows], labels, start, tab_width)
+        cells, header = render_column(
+            [row.values[k] for row in table.rows], labels, start, tab_width, table.per_item
+        )
         end = tab_stop(start + max(len(header), *map(len, cells)), tab_width)
         starts.append(start)
         columns.append(cells)
