@@ -185,6 +185,40 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(format_source(source), expected)
 
 
+class UnionTests(unittest.TestCase):
+    SOURCE = (
+        "// clang-format off\n"
+        "// name, .u.a x, y, n\n"
+        '{ "p", .u.a = { 1, 2 }, 7 },\n'
+        "// name, .u.long_type first_item, n\n"
+        '{ "q", .u.long_type = { 3 }, 8 },\n'
+        "// name, .u.a x, y, n\n"
+        '{ "r", .u.a = { 44, 5 }, 9 },\n'
+        "// clang-format on\n"
+    )
+
+    def test_closing_braces_and_following_columns_line_up_for_every_type(self) -> None:
+        lines = format_source(self.SOURCE).splitlines()
+        rows = [line for line in lines if line.startswith("{")]
+        self.assertEqual(len({row.index("}") for row in rows}), 1)
+        self.assertEqual(len({row.rindex(",", 0, -1) for row in rows}), 1)  # comma before n
+        headers = [line for line in lines[1:-1] if line.startswith("//")]
+        self.assertEqual(len({header.rindex(",") for header in headers}), 1)
+        self.assertEqual(rows[0].rindex(",", 0, -1), headers[0].rindex(","))
+
+    def test_items_line_up_with_their_type_header(self) -> None:
+        lines = format_source(self.SOURCE).splitlines()
+        self.assertEqual(lines[1].index("x"), lines[2].index("1"))
+        self.assertEqual(lines[1].index(", y"), lines[2].index(", 2"))
+        self.assertEqual(lines[3].index("first_item"), lines[4].index("3"))
+        self.assertEqual(lines[1], lines[5])  # a repeated header comes out the same
+
+    def test_result_is_stable(self) -> None:
+        formatted = format_source(self.SOURCE)
+        self.assertNotEqual(formatted, self.SOURCE)
+        self.assertEqual(format_source(formatted), formatted)
+
+
 class RegionTests(unittest.TestCase):
     def test_only_lines_between_markers_change(self) -> None:
         source = "int a[] = {1,2,  3};\n// clang-format off\n// a\n{1},\n// clang-format on\n{ 2 },\n"

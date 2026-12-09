@@ -36,7 +36,24 @@ then braced cells are laid out like rows, with their items on tab stops:
     // clang-format on
 ```
 
-Anything else is left unchanged. `aligny --help` lists the options.
+One column may pick a union member per row, `.cfg.type = { ... }` with the same
+`.cfg` in every row. Then the table has one header line per type, naming the type
+above the designator (`.cfg.digital pin, ...`); a header with only `.cfg` labels every
+type without one of its own. Header lines may also sit between rows and repeat, with
+blank lines around them, but must agree on the labels of the other columns. Items are
+aligned per type (types with
+the same labels share positions), and the closing `}` lines up for every type:
+
+```c
+    // clang-format off
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
+    //  name    , .cfg.analog       channel , scale , offset, filter_len    , prio
+    {   "door"  , .cfg.digital  = { 3   , false     , 20                }   , 1     },
+    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f, 8         }   , 2     },
+    // clang-format on
+```
+
+Anything else is left unchanged, for example a row whose type has no header line. `aligny --help` lists the options.
 
 ## Usage
 

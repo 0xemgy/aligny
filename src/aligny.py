@@ -23,6 +23,11 @@ row; their items are aligned. The header may label each item instead; then brace
 cells are laid out like rows, with their items on tab stops. A designator
 shared by every row of a column (``.config = value``) leads its cells.
 
+One column may pick a union member per row (``.cfg.digital = { a, b }``). Then
+there is a header line per type (``.cfg.digital pin, ...``, or ``.cfg pin, ...``
+for every type without one), also between rows and repeated; items are aligned
+per type, and the closing "}" lines up for every type.
+
 With ``--clang-format EXE`` the input is passed through clang-format first, so one
 command can serve as the editor's formatter. clang-format is told the file's name
 (``--assume-filename``), so its style is found and applied as for that file.
@@ -58,6 +63,9 @@ HEADER_RE = re.compile(r"^\s*//(.*)$")
 NESTED_DESIGNATOR_RE = re.compile(r"^(?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])\s*=(?!=)")
 # A list item's designator, possibly chained: ".get.digital = x", "[0].a = x".
 ITEM_DESIGNATOR_RE = re.compile(r"^((?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])+)\s*=(?!=)\s*")
+# A union member picked per row: ".cfg.digital = { ... }".
+TYPED_DESIGNATOR_RE = re.compile(r"^(\.\s*[A-Za-z_]\w*)\s*(\.\s*[A-Za-z_]\w*)\s*=(?!=)\s*")
+MEMBER_RE = re.compile(r"^\.[A-Za-z_]\w*$")
 
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
@@ -94,7 +102,20 @@ class DesignatedCell:
     value: Value
 
 
-Cell = Value | DesignatedCell
+@dataclass
+class TypedCell:
+    """A union member chosen per row, such as ``.cfg.digital = { 3, false, 20 }``."""
+
+    prefix: str  # ".cfg", the same in every row
+    member: str  # ".digital", the type; it may differ from row to row
+    items: list[str]
+
+    @property
+    def designator(self) -> str:
+        return self.prefix + self.member
+
+
+Cell = Value | DesignatedCell | TypedCell
 
 
 def cell_shape(cell: Cell) -> tuple[str | int, ...]:
@@ -135,11 +156,31 @@ class TableInfo:
 
 
 @dataclass
+class UnionColumn:
+    """The column of a table whose rows pick a union member (``.cfg.digital = { ... }``).
+
+    Every header line labels the items of one type (``.cfg.digital pin, ...``) or of
+    every type without a header of its own (``.cfg pin, ...``). Types whose labels are
+    the same form one group, and the items of a group are aligned together.
+    """
+
+    column: int
+    groups: list[list[str]]  # item labels per group
+    row_groups: list[int]  # the group of each row
+    headers: list[tuple[str, int]]  # per header line: the word above the designator, its group
+
+
+@dataclass
 class Table:
     labels: list[list[str]]  # per value column: one label, or one per nested-list item
     key_label: str | None  # extra leading header label for the designator column
     rows: list[Row]
     per_item: bool = False  # the header labels every nested-list item
+    union: UnionColumn | None = None  # only tables with a union column have several headers
+
+    @property
+    def header_count(self) -> int:
+        return len(self.union.headers) if self.union else 1
 
     @property
     def designated(self) -> bool:
@@ -344,25 +385,58 @@ def parse_cells(rows: list[Row]) -> bool:
 
 
 def parse_table(lines: list[str]) -> Table | None:
-    """Parse the lines between the markers as one table, or return None if non-conformant."""
+    """Parse the lines between the markers as one table, or return None if non-conformant.
+
+    A table has one header line, unless it has a union column (see parse_union_table).
+    """
     if len(lines) < 2:
         return None
+    return parse_plain_table(lines) or parse_union_table(lines)
+
+
+def rows_match(rows: list[Row]) -> bool:
+    """All rows have the same number of values and are all designated or all positional."""
+    ncols = len(rows[0].values)
+    designated = rows[0].designator is not None
+    return all(len(row.values) == ncols and (row.designator is not None) == designated for row in rows)
+
+
+def parse_plain_table(lines: list[str]) -> Table | None:
+    """Parse a header line followed by rows."""
     header = parse_header(split_eol(lines[0])[0])
     parsed = [parse_row(split_eol(line)[0]) for line in lines[1:]]
     rows = [row for row in parsed if row is not None]
-    if header is None or len(rows) != len(parsed):
+    if header is None or len(rows) != len(parsed) or not rows_match(rows):
         return None
-    ncols = len(rows[0].values)
     designated = rows[0].designator is not None
-    if any(len(row.values) != ncols or (row.designator is not None) != designated for row in rows):
-        return None
     if not parse_cells(rows):
         return None
     labels = assign_labels(header, [item_count(cell) for cell in rows[0].values], designated)
     if labels is None:
         return None
     key_label, column_labels, per_item = labels
+    columns = [[row.values[k] for row in rows] for k in range(len(column_labels))]
+    if any(labels_union(column[0], cells) for column, cells in zip(column_labels, columns, strict=True)):
+        return None  # a union header: parse_union_table decides
     return Table(column_labels, key_label, rows, per_item)
+
+
+def labels_union(label: str, cells: list[Cell]) -> bool:
+    """True for a label like ``.cfg.digital pin`` above ``.cfg.type = ...`` cells.
+
+    Such a header labels a union member's items, also when it happens to fit the
+    one-label-per-column reading (a member with a single item).
+    """
+    words = label.split()
+    if len(words) < 2:
+        return False
+    prefixes = set()
+    for cell in cells:
+        match = TYPED_DESIGNATOR_RE.match(cell) if isinstance(cell, str) else None
+        if match is None:
+            return False
+        prefixes.add(compact(match[1]))
+    return any(words[0] == prefix or words[0].startswith(prefix + ".") for prefix in prefixes)
 
 
 def assign_labels(
@@ -384,6 +458,141 @@ def assign_labels(
             columns = [[next(labels) for _ in range(size)] for size in sizes]
             return (header[0] if keyed else None), columns, per_item
     return None
+
+
+def compact(text: str) -> str:
+    return "".join(text.split())
+
+
+def parse_typed_cell(value: str) -> TypedCell | None:
+    """Parse ``.cfg.digital = { a, b }``, or return None."""
+    match = TYPED_DESIGNATOR_RE.match(value)
+    if match is None:
+        return None
+    inner = parse_value(value[match.end() :].strip())
+    if not isinstance(inner, NestedList):
+        return None
+    return TypedCell(compact(match[1]), compact(match[2]), inner.items)
+
+
+@dataclass
+class UnionHeader:
+    """One header line of a table with a union column, split over its columns."""
+
+    key_label: str | None
+    labels: list[list[str]]  # per column; empty for the union column
+    word: str  # ".cfg.digital" (one type) or ".cfg" (every type without its own header)
+    items: list[str]  # the labels of the union member's items
+
+
+def split_union_header(
+    header: list[str], counts: list[int], union: int, prefix: str, keyed: bool
+) -> UnionHeader | None:
+    """Split a header line over the columns; the union column takes what is left.
+
+    The union column's first label starts with ``.cfg.type`` or ``.cfg``, which sits
+    above the designator, followed by the label of the first item.
+    """
+    before = keyed + sum(counts[:union])
+    count = len(header) - before - sum(counts[union + 1 :])
+    if count < 1:
+        return None
+    word, _, first = header[before].partition(" ")
+    first = first.strip()
+    member = word[len(prefix) :]
+    if not first or not word.startswith(prefix) or (member and not MEMBER_RE.match(member)):
+        return None
+    sizes = [count if k == union else size for k, size in enumerate(counts)]
+    labels = iter(header[keyed:])
+    columns = [[next(labels) for _ in range(size)] for size in sizes]
+    columns[union] = []
+    return UnionHeader(
+        header[0] if keyed else None, columns, word, [first, *header[before + 1 : before + count]]
+    )
+
+
+def split_union_headers(
+    headers: list[list[str]], counts: list[int], union: int, prefix: str, designated: bool
+) -> list[UnionHeader] | None:
+    """Split every header line; all must agree on the labels outside the union column."""
+    for keyed in (False, True) if designated else (False,):
+        split = [split_union_header(header, counts, union, prefix, keyed) for header in headers]
+        parts = [part for part in split if part is not None]
+        if len(parts) == len(split) and all(
+            (part.key_label, part.labels) == (parts[0].key_label, parts[0].labels) for part in parts
+        ):
+            return parts
+    return None
+
+
+def group_union(
+    headers: list[UnionHeader], cells: list[TypedCell], prefix: str, union: int
+) -> UnionColumn | None:
+    """Give every row the item labels of its type, or of the header without a type.
+
+    Returns None if a type has two different headers, or a row has no header or a
+    different number of items than its header.
+    """
+    by_type: dict[str, list[str]] = {}
+    for header in headers:
+        if by_type.setdefault(header.word[len(prefix) :], header.items) != header.items:
+            return None
+    groups: list[list[str]] = []
+
+    def group_of(items: list[str]) -> int:
+        if items not in groups:
+            groups.append(items)
+        return groups.index(items)
+
+    header_groups = [(header.word, group_of(header.items)) for header in headers]
+    row_groups = []
+    for cell in cells:
+        items = by_type.get(cell.member, by_type.get(""))
+        if items is None or len(items) != len(cell.items):
+            return None
+        row_groups.append(group_of(items))
+    return UnionColumn(union, groups, row_groups, header_groups)
+
+
+def parse_union_table(lines: list[str]) -> Table | None:
+    """Parse a table with a union column: header lines (the first line is one) and rows.
+
+    Exactly one column holds ``.cfg.type = { ... }`` in every row, with the same
+    ``.cfg``. Header lines may repeat and sit anywhere between the rows; each labels
+    every column and, per item, the union member of its type.
+    """
+    rows: list[Row] = []
+    headers: list[list[str]] = []
+    for line in lines:
+        content = split_eol(line)[0]
+        row = parse_row(content)
+        header = parse_header(content)
+        if row is not None:
+            rows.append(row)
+        elif header is not None:
+            headers.append(header)
+        else:
+            return None
+    if not rows or parse_header(split_eol(lines[0])[0]) is None or not rows_match(rows):
+        return None
+    columns = [k for k in range(len(rows[0].values)) if all(parse_typed_cell(row.values[k]) for row in rows)]
+    if len(columns) != 1:
+        return None
+    union = columns[0]
+    cells = [parse_typed_cell(row.values[union]) for row in rows]
+    typed = [cell for cell in cells if cell is not None]
+    prefix = typed[0].prefix
+    if any(cell.prefix != prefix for cell in typed) or not parse_cells(rows):
+        return None
+    for row, cell in zip(rows, typed, strict=True):
+        row.values[union] = cell
+    counts = [item_count(cell) for cell in rows[0].values]
+    designated = rows[0].designator is not None
+    parts = split_union_headers(headers, counts, union, prefix, designated)
+    grouped = None if parts is None else group_union(parts, typed, prefix, union)
+    if parts is None or grouped is None:
+        return None
+    return Table(parts[0].labels, parts[0].key_label, rows, per_item=True, union=grouped)
 
 
 # --------------------------------------------------------------------------- layout
@@ -447,7 +656,7 @@ def align_item_designators(items: list[str], start: int, tab_width: int) -> list
     """Put "=" of designated items on the tab stop at or after the widest designator."""
     parts = [split_item(item) for item in items]
     designators = [designator for designator, _ in parts if designator is not None]
-    if len(designators) < len(parts):
+    if not designators or len(designators) < len(parts):
         return items
     eq_col = tab_stop(start + max(map(len, designators)), tab_width)
     return [pad(designator or "", eq_col - start) + "= " + value for designator, value in parts]
@@ -482,20 +691,71 @@ def render_braced_rows(
             header, first_label = word, rest.strip()
     lines = [pad(line, brace_col - start) + "{" for line in lines]
     item_col = tab_stop(brace_col + len("{ "), tab_width)
-    last = len(labels) - 1
-    for k, label in enumerate([first_label, *labels[1:]]):
+    lines, header, end = place_items(
+        lines, header, rows, [first_label, *labels[1:]], item_col, start, tab_width
+    )
+    return [pad(line, end - start) + "}" for line in lines], header
+
+
+def place_items(
+    lines: list[str],
+    header: str,
+    rows: list[list[str]],
+    labels: list[str],
+    item_col: int,
+    start: int,
+    tab_width: int,
+) -> tuple[list[str], str, int]:
+    """Append the items of braced cells to ``lines`` and their labels to ``header``.
+
+    The first item goes to ``item_col``; ``lines`` and ``header`` start at ``start``.
+    Commas sit on the tab stop at or after the widest entry, label included, and the
+    next item two columns later. Returns the lines, the header and the column for "}".
+    """
+    end = item_col
+    for k, label in enumerate(labels):
         texts = align_item_designators([row[k] for row in rows], item_col, tab_width)
-        end = tab_stop(item_col + max(len(label), *map(len, texts)), tab_width)
-        mark = "," if k < last else "}"
-        lines = [
-            pad(pad(line, item_col - start) + text, end - start) + mark
-            for line, text in zip(lines, texts, strict=True)
-        ]
+        end = tab_stop(item_col + max([len(label), *map(len, texts)]), tab_width)
+        lines = [pad(line, item_col - start) + text for line, text in zip(lines, texts, strict=True)]
         header = pad(header, item_col - start) + label
-        if k < last:
+        if k < len(labels) - 1:
+            lines = [pad(line, end - start) + "," for line in lines]
             header = pad(header, end - start) + ","
-        item_col = end + len(", ")
-    return lines, header
+            item_col = end + len(", ")
+    return lines, header, end
+
+
+def render_union_column(
+    cells: list[TypedCell], union: UnionColumn, start: int, tab_width: int
+) -> tuple[list[str], list[str]]:
+    """Render a union column like braced rows, and its text in every header line.
+
+    ``.cfg.type = {`` follows the row rules for every type. The items of each group
+    (types with the same labels) are aligned among themselves, and "}" sits on the
+    widest group's stop, so the columns after it line up again.
+    """
+    words = [cell.designator for cell in cells] + [word for word, _ in union.headers]
+    eq_col = tab_stop(start + max(map(len, words)), tab_width)
+    brace_col = eq_col + len("= ")
+    item_col = tab_stop(brace_col + len("{ "), tab_width)
+    texts = [""] * len(cells)
+    headers: list[str] = []
+    ends = []
+    for group, labels in enumerate(union.groups):
+        members = [r for r, g in enumerate(union.row_groups) if g == group]
+        items = [cells[r].items for r in members]
+        lines, header, end = place_items([""] * len(items), "", items, labels, item_col, item_col, tab_width)
+        for r, line in zip(members, lines, strict=True):
+            texts[r] = line
+        headers.append(header)
+        ends.append(end)
+    close_col = max(ends)
+    rows = [
+        pad(pad(pad(cell.designator, eq_col - start) + "= {", item_col - start) + text, close_col - start)
+        + "}"
+        for cell, text in zip(cells, texts, strict=True)
+    ]
+    return rows, [pad(word, item_col - start) + headers[group] for word, group in union.headers]
 
 
 def render_values(values: list[Value], start: int, tab_width: int) -> list[str]:
@@ -515,8 +775,8 @@ def render_values(values: list[Value], start: int, tab_width: int) -> list[str]:
     ]
 
 
-def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
-    """Return the aligned header line followed by the aligned rows."""
+def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], list[str]]:
+    """Return the aligned header lines and the aligned rows."""
     indent = " " * base
 
     eq_col = base
@@ -535,16 +795,20 @@ def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
     starts: list[int] = []
     commas: list[int] = []
     columns: list[list[str]] = []
-    headers: list[str] = []
+    headers: list[list[str]] = []  # per column: its text in every header line
     start = first_col
     for k, labels in enumerate(table.labels):
-        cells, header = render_column(
-            [row.values[k] for row in table.rows], labels, start, tab_width, table.per_item
-        )
-        end = tab_stop(start + max(len(header), *map(len, cells)), tab_width)
+        values = [row.values[k] for row in table.rows]
+        if table.union is not None and k == table.union.column:
+            typed = [value for value in values if isinstance(value, TypedCell)]
+            cells, texts = render_union_column(typed, table.union, start, tab_width)
+        else:
+            cells, header = render_column(values, labels, start, tab_width, table.per_item)
+            texts = [header] * table.header_count
+        end = tab_stop(start + max(map(len, [*texts, *cells])), tab_width)
         starts.append(start)
         columns.append(cells)
-        headers.append(header)
+        headers.append(texts)
         if k < len(table.labels) - 1:
             commas.append(end)
             start = end + len(", ")
@@ -572,7 +836,8 @@ def layout_table(table: Table, base: int, tab_width: int) -> list[str]:
         pad(body, comment_col) + row.comment if row.comment else body
         for body, row in zip(bodies, table.rows, strict=True)
     ]
-    return [render(header_lead, headers), *rows]
+    lines = [render(header_lead, [texts[h] for texts in headers]) for h in range(table.header_count)]
+    return lines, rows
 
 
 # --------------------------------------------------------------------------- regions
@@ -585,17 +850,30 @@ def is_blank(line: str) -> bool:
 def format_region(lines: list[str], base: int, tab_width: int) -> list[str] | None:
     """Align the table between two markers; None if it is not a conformant table.
 
-    Blank lines are allowed between two rows only (not before the header, between
-    the header and the first row, or after the last row); they are kept, emptied.
+    Blank lines are allowed after the first row, also around header lines that
+    repeat between rows, but not in the header lines at the top or after the last
+    line; they are kept, emptied.
     """
-    blanks = [k for k, line in enumerate(lines) if is_blank(line)]
-    if any(k <= 1 or k == len(lines) - 1 for k in blanks):
+    kinds = ["blank" if is_blank(line) else "header" if is_header(line) else "row" for line in lines]
+    if kinds[-1:] == ["blank"]:
         return None
-    table = parse_table([line for line in lines if not is_blank(line)])
+    first_row = kinds.index("row") if "row" in kinds else len(kinds)
+    if "blank" in kinds[:first_row]:
+        return None
+    table = parse_table([line for line, kind in zip(lines, kinds, strict=True) if kind != "blank"])
     if table is None:
         return None
-    formatted = iter(layout_table(table, base, tab_width))
-    return [("" if is_blank(line) else next(formatted)) + split_eol(line)[1] for line in lines]
+    headers, rows = layout_table(table, base, tab_width)
+    formatted = {"header": iter(headers), "row": iter(rows)}
+    return [
+        ("" if kind == "blank" else next(formatted[kind])) + split_eol(line)[1]
+        for line, kind in zip(lines, kinds, strict=True)
+    ]
+
+
+def is_header(line: str) -> bool:
+    """A comment line; whether it is a valid header is decided when the table is parsed."""
+    return HEADER_RE.match(split_eol(line)[0]) is not None
 
 
 def format_source(text: str, tab_width: int = DEFAULT_TAB_WIDTH) -> str:
