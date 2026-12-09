@@ -560,8 +560,8 @@ class ClangFormatTests(unittest.TestCase):
 
     def test_stdin_tells_clang_format_the_assumed_filename(self) -> None:
         formatted = b"int x = 1;\n" + TABLE.encode()
-        stdin = mock.Mock(buffer=io.BytesIO(self.source.read_bytes()), isatty=lambda: False)
-        stdout = mock.Mock(buffer=io.BytesIO())
+        stdin = io.TextIOWrapper(io.BytesIO(self.source.read_bytes()))
+        stdout = io.TextIOWrapper(io.BytesIO())
         with (
             working_directory(self.tmp),
             mock.patch.object(aligny.sys, "stdin", stdin),
@@ -574,10 +574,10 @@ class ClangFormatTests(unittest.TestCase):
         self.assertEqual(stdout.buffer.getvalue(), b"int x = 1;\n" + ALIGNED_TABLE.encode())
 
     def test_stdin_without_assumed_filename_passes_no_name(self) -> None:
-        stdin = mock.Mock(buffer=io.BytesIO(TABLE.encode()), isatty=lambda: False)
+        stdin = io.TextIOWrapper(io.BytesIO(TABLE.encode()))
         with (
             mock.patch.object(aligny.sys, "stdin", stdin),
-            mock.patch.object(aligny.sys, "stdout", mock.Mock(buffer=io.BytesIO())),
+            mock.patch.object(aligny.sys, "stdout", io.TextIOWrapper(io.BytesIO())),
             self.fake_clang_format(stdout=TABLE.encode()) as run,
         ):
             self.assertEqual(main(["--stdin", "--clang-format", str(self.exe)]), 0)
