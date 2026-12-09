@@ -267,6 +267,12 @@ class FileModeTests(unittest.TestCase):
     def test_stdin_with_file_is_a_usage_error(self) -> None:
         self.assert_usage_error(["--stdin", "a.c"], "do not pass FILE as well")
 
+    def test_assume_filename_without_stdin_is_a_usage_error(self) -> None:
+        self.assert_usage_error(["--assume-filename", "a.c", "a.c"], "--assume-filename is for --stdin")
+
+    def test_empty_assume_filename_is_a_usage_error(self) -> None:
+        self.assert_usage_error(["--stdin", "--assume-filename", ""], "--assume-filename needs a file name")
+
     def test_stdin_from_terminal_is_a_usage_error(self) -> None:
         self.assert_usage_error(["--stdin"], "stdin is a terminal", tty=True)
 
@@ -389,6 +395,28 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual(
             (passing.returncode, passing.stdout, passing.stderr.decode().strip()),
             (0, b"", "Formatting [1/1] <stdin> ... OK (1 table found)"),
+        )
+
+    def test_assumed_filename_names_stdin_in_messages(self) -> None:
+        command = [
+            sys.executable,
+            str(SCRIPT),
+            "--stdin",
+            "--dry-run",
+            "--verbose",
+            "--assume-filename",
+            "src/a.c",
+        ]
+        result = subprocess.run(command, input=TABLE.encode(), capture_output=True)
+        self.assertEqual(
+            (result.returncode, result.stderr.decode().splitlines()),
+            (
+                1,
+                [
+                    "Formatting [1/1] src/a.c ... ERROR (1 table found)",
+                    "src/a.c:2:1: error: table should be aligned",
+                ],
+            ),
         )
 
     def test_verbose_on_stdin_keeps_stdout_clean(self) -> None:
@@ -527,8 +555,33 @@ class ClangFormatTests(unittest.TestCase):
         formatted = b"int x = 1;\n" + TABLE.encode()
         with working_directory(self.tmp), self.fake_clang_format(stdout=formatted) as run:
             self.assertEqual(main(["--clang-format", "./tools/clang_format/clang-format.exe", "table.c"]), 0)
-        self.assertEqual(run.call_args.args[0], [str(self.exe)])
+        self.assertEqual(run.call_args.args[0], [str(self.exe), "--assume-filename=table.c"])
         self.assertEqual(self.source.read_bytes(), b"int x = 1;\n" + ALIGNED_TABLE.encode())
+
+    def test_stdin_tells_clang_format_the_assumed_filename(self) -> None:
+        formatted = b"int x = 1;\n" + TABLE.encode()
+        stdin = io.TextIOWrapper(io.BytesIO(self.source.read_bytes()))
+        stdout = io.TextIOWrapper(io.BytesIO())
+        with (
+            working_directory(self.tmp),
+            mock.patch.object(aligny.sys, "stdin", stdin),
+            mock.patch.object(aligny.sys, "stdout", stdout),
+            self.fake_clang_format(stdout=formatted) as run,
+        ):
+            argv = ["--stdin", "--assume-filename", "src/table.c", "--clang-format", str(self.exe)]
+            self.assertEqual(main(argv), 0)
+        self.assertEqual(run.call_args.args[0], [str(self.exe), "--assume-filename=src/table.c"])
+        self.assertEqual(stdout.buffer.getvalue(), b"int x = 1;\n" + ALIGNED_TABLE.encode())
+
+    def test_stdin_without_assumed_filename_passes_no_name(self) -> None:
+        stdin = io.TextIOWrapper(io.BytesIO(TABLE.encode()))
+        with (
+            mock.patch.object(aligny.sys, "stdin", stdin),
+            mock.patch.object(aligny.sys, "stdout", io.TextIOWrapper(io.BytesIO())),
+            self.fake_clang_format(stdout=TABLE.encode()) as run,
+        ):
+            self.assertEqual(main(["--stdin", "--clang-format", str(self.exe)]), 0)
+        self.assertEqual(run.call_args.args[0], [str(self.exe)])
 
     def test_failing_clang_format_leaves_file_unchanged(self) -> None:
         before = self.source.read_bytes()
@@ -554,6 +607,22 @@ class ClangFormatTests(unittest.TestCase):
             + "};\n"
         )
         self.assertEqual(result.stdout.decode(), expected)
+
+    @needs_clang_format
+    def test_style_is_found_from_the_assumed_filename(self) -> None:
+        # The working directory has no .clang-format; the assumed file's directory has one.
+        source = b"int main(void) { return 0; }\n"
+        command = [sys.executable, str(SCRIPT), "--stdin", "--clang-format", str(CLANG_FORMAT)]
+        project = subprocess.run(command, input=source, capture_output=True, check=True, cwd=STYLE_DIR)
+        assumed = subprocess.run(
+            [*command, "--assume-filename", str(STYLE_DIR / "main.c")],
+            input=source,
+            capture_output=True,
+            check=True,
+            cwd=self.tmp,
+        )
+        self.assertEqual(assumed.stdout.decode(), "int main(void)\n{\n    return 0;\n}\n")
+        self.assertEqual(assumed.stdout, project.stdout)
 
     @needs_clang_format
     def test_rows_follow_marker_indent_from_project_style(self) -> None:

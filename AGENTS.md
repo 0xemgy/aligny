@@ -84,8 +84,12 @@ items, but a simple `.get = x` next to other items is rejected.
 - Exit codes: 0 success, 1 unaligned tables in a dry run, 2 usage, file or clang-format
   errors (2 wins over 1; other files are still processed).
 - `--clang-format EXE` is resolved relative to the working directory, bare names also on
-  PATH; on Windows it must have a PATHEXT suffix. clang-format reads stdin, so its style
-  comes from the `.clang-format` found from the working directory upwards.
+  PATH; on Windows it must have a PATHEXT suffix. clang-format reads stdin and gets
+  `--assume-filename=NAME`: the FILE's path as given, or with `--stdin` the
+  `--assume-filename NAME` option (only allowed with `--stdin`; it also replaces
+  `<stdin>` in messages). clang-format finds `.clang-format` from NAME's directory
+  upwards, and some style settings depend on the name; the user relies on this. Without
+  a name (plain `--stdin`) the working directory is used.
 
 ## Development
 
