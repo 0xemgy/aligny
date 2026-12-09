@@ -155,6 +155,10 @@ uv run ruff check; uv run ruff format
   and review the diff case by case. The user edits these files by hand, too.
 - Test data is CRLF on purpose and marked `-text` in `.gitattributes`; edit it with tools
   that keep CRLF (read/write bytes), not with ones that normalise line endings.
+- `nonconformant.c` ends with the nested-`off` case and then an `off` without `on`, which
+  swallows the rest of the file: insert new cases before `/* Nested "off" marker`, never
+  append them, or they pass trivially. Check that each new case is rejected for the
+  reason it is meant to test (`--verbose` prints it).
 - Tests with a real clang-format use `$env:ALIGNY_CLANG_FORMAT`, else the venv's
   clang-format (`dev` group, pinned in `uv.lock`), else PATH; they skip without one, or
   fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage minimum is 90 %.
@@ -170,6 +174,10 @@ uv run ruff check; uv run ruff format
   ~1000-character rows). Compare with `main` via
   `git show main:src/aligny.py > old.py` and `--baseline old.py` (it also checks that
   both give the same output); add `--clang-format EXE` for runs with the firmware style.
+  Its small/medium/large inputs are built from the blocks of `conformant_input.c`, so a
+  branch that adds conformant cases stops with "the versions give different output";
+  compare with those blocks left out (patch `bench.test_case_blocks`) and check that
+  the new cases are the only difference.
   Run it before and after changes to parsing or layout, and on an idle machine.
 - When writing expected output in tests, generate it with aligny and check the columns
   against the rules (e.g. with a small script printing comma positions) instead of
