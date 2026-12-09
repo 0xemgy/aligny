@@ -13,12 +13,16 @@ library (3.10 or later): copy it into a project and run it, or install it as the
 ```c
 static const isr_config_t isr_configs[] = {
     // clang-format off
-    //  name    , cycle , interrupt
-    {   "10us"  , 10000 , ISR_CONFIG_HANDLE_10US    },
-    {   "100us" , 100000, ISR_CONFIG_HANDLE_100US   },
+    //  name    , cycle     , interrupt
+    {   "10us"  , 10000     , ISR_CONFIG_HANDLE_10US    },
+    {   "100us" , 100000    , ISR_CONFIG_HANDLE_100US   },
     // clang-format on
 };
 ```
+
+Commas, closing braces and `=` go on the first tab stop after the widest cell of their
+column, so at least one space always precedes them (`100000    ,`); every comma is
+followed by exactly one space.
 
 A region is aligned only if it holds exactly one table: a `// label, label, ...`
 header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Blank lines may
@@ -46,10 +50,10 @@ the same labels share positions), and the closing `}` lines up for every type:
 
 ```c
     // clang-format off
-    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
-    //  name    , .cfg.analog       channel , scale , offset, filter_len    , prio
-    {   "door"  , .cfg.digital  = { 3   , false     , 20                }   , 1     },
-    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f, 8         }   , 2     },
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms                   , prio
+    //  name    , .cfg.analog       channel , scale , offset    , filter_len        , prio
+    {   "door"  , .cfg.digital  = { 3   , false     , 20                        }   , 1     },
+    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f    , 8             }   , 2     },
     // clang-format on
 ```
 
@@ -59,10 +63,10 @@ then has one label per item inside it, the first starting with its name
 
 ```c
     // clang-format off
-    //  name    , .cfg.single       get     , level                                                             , t_active
-    //  name    , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op        , t_active
-    {   "bool"  , .cfg.single   = { get_bool, HIGH                                                          }   , 10        },
-    {   "logic" , .cfg.logical  = { .in_1   = { get_a   , HIGH  }   , .in_2 = { get_b   , LOW   }   , OP_AND}   , 20        },
+    //  name    , .cfg.single       get         , level                                                             , t_active
+    //  name    , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op            , t_active
+    {   "bool"  , .cfg.single   = { get_bool    , HIGH                                                          }   , 10        },
+    {   "logic" , .cfg.logical  = { .in_1   = { get_a   , HIGH  }   , .in_2 = { get_b   , LOW   }   , OP_AND    }   , 20        },
     // clang-format on
 ```
 

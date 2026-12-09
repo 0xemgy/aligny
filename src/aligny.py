@@ -13,9 +13,9 @@ it holds exactly one table of this form (anything else is left unchanged):
     // clang-format on
 
 Rows are indented like the "off" marker, and the first value sits on the next tab
-stop. Commas and closing braces sit on the next tab stop (4 characters by default,
-counted from the start of the line) at or after the widest
-cell of their column, header labels included, and every comma is followed by
+stop. Commas and closing braces sit on the first tab stop (4 characters by default,
+counted from the start of the line) after the widest cell of their column, header
+labels included, so at least one space precedes them; every comma is followed by
 exactly one space. A column may hold nested designated initializers, written
 ``{ .member = value }`` in every row; their "=" and "}" are aligned as well. It
 may also hold nested lists ``{ a, b }`` with the same number of items in every
@@ -803,6 +803,11 @@ def tab_stop(column: int, width: int = DEFAULT_TAB_WIDTH) -> int:
     return -(-column // width) * width
 
 
+def stop_after(column: int, width: int = DEFAULT_TAB_WIDTH) -> int:
+    """The first tab stop after ``column``: text ending there keeps at least one space."""
+    return tab_stop(column + 1, width)
+
+
 def pad(text: str, column: int) -> str:
     return text + " " * (column - len(text))
 
@@ -837,7 +842,7 @@ def render_column(
         return render_braced_rows(designator, values, labels, start, tab_width)
     prefix = ""
     if designator is not None:
-        eq_col = tab_stop(start + len(designator), tab_width) if per_item else start + len(designator) + 1
+        eq_col = stop_after(start + len(designator), tab_width) if per_item else start + len(designator) + 1
         prefix = pad(designator, eq_col - start) + "= "
     if isinstance(values[0], NestedList):
         texts = render_list_column([value for value in values if isinstance(value, NestedList)])
@@ -853,12 +858,12 @@ def split_item(item: str) -> tuple[str | None, str]:
 
 
 def align_item_designators(items: list[str], start: int, tab_width: int) -> list[str]:
-    """Put "=" of designated items on the tab stop at or after the widest designator."""
+    """Put "=" of designated items on the tab stop after the widest designator."""
     parts = [split_item(item) for item in items]
     designators = [designator for designator, _ in parts if designator is not None]
     if not designators or len(designators) < len(parts):
         return items
-    eq_col = tab_stop(start + max(map(len, designators)), tab_width)
+    eq_col = stop_after(start + max(map(len, designators)), tab_width)
     return [pad(designator or "", eq_col - start) + "= " + value for designator, value in parts]
 
 
@@ -867,10 +872,10 @@ def render_braced_rows(
 ) -> tuple[list[str], str]:
     """Lay out braced cells like table rows, for headers that label every item.
 
-    ``.config = {`` follows the row rules: "=" on the tab stop at or after the
-    designator, then "= {" and the first item on the next tab stop. Items start on
-    tab stops; commas, "}" and the "=" of designated items (``.get.digital = x``)
-    sit on the tab stop at or after the widest entry, label included. Labels sit
+    ``.config = {`` follows the row rules: "=" on the tab stop after the designator,
+    then "= {" and the first item on the next tab stop. Items start on tab stops;
+    commas, "}" and the "=" of designated items (``.get.digital = x``) sit on the
+    tab stop after the widest entry, label included. Labels sit
     above their items; a first label that starts with the column's designator
     (``.config is_used``) puts that word above the designator.
     """
@@ -883,7 +888,7 @@ def render_braced_rows(
     first_label = labels[0]
     brace_col = start
     if designator is not None:
-        eq_col = tab_stop(start + len(designator), tab_width)
+        eq_col = stop_after(start + len(designator), tab_width)
         lines = [pad(designator, eq_col - start) + "= "] * len(rows)
         brace_col = eq_col + len("= ")
         word, _, rest = first_label.partition(" ")
@@ -909,7 +914,7 @@ def place_items(
     """Append the items of braced cells to ``lines`` and their labels to ``header``.
 
     The first item goes to ``item_col``; ``lines`` and ``header`` start at ``start``.
-    Commas sit on the tab stop at or after the widest entry, label included, and the
+    Commas sit on the tab stop after the widest entry, label included, and the
     next item two columns later. A nested struct (``.value_1 = { a, b }``, the same in
     every row) takes one label per item and is laid out like a braced row. Returns the
     lines, the header and the column for "}".
@@ -920,7 +925,7 @@ def place_items(
     for k, size in enumerate(sizes):
         texts, label = render_items([row[k] for row in rows], labels[used : used + size], item_col, tab_width)
         used += size
-        end = tab_stop(item_col + max([len(label), *map(len, texts)]), tab_width)
+        end = stop_after(item_col + max([len(label), *map(len, texts)]), tab_width)
         lines = [pad(line, item_col - start) + text for line, text in zip(lines, texts, strict=True)]
         header = pad(header, item_col - start) + label
         if k < len(sizes) - 1:
@@ -952,7 +957,7 @@ def render_union_column(
     widest group's stop, so the columns after it line up again.
     """
     words = [cell.designator for cell in cells] + [word for word, _ in union.headers]
-    eq_col = tab_stop(start + max(map(len, words)), tab_width)
+    eq_col = stop_after(start + max(map(len, words)), tab_width)
     brace_col = eq_col + len("= ")
     item_col = tab_stop(brace_col + len("{ "), tab_width)
     texts = [""] * len(cells)
@@ -979,13 +984,13 @@ def render_values(values: list[Value], start: int, tab_width: int) -> list[str]:
     """Render plain values as they are, and ``{ .member = value }`` cells aligned.
 
     Members are aligned among themselves: "=" one space or more after the widest
-    designator on a tab stop, "}" on the tab stop at or after the widest value.
+    designator on a tab stop, "}" on the tab stop after the widest value.
     """
     members = [value for value in values if isinstance(value, Member)]
     if not members:
         return [str(value) for value in values]
-    eq_col = tab_stop(start + len("{ ") + max(len(m.designator) for m in members) + 1, tab_width)
-    brace_col = tab_stop(eq_col + len("= ") + max(len(m.value) for m in members), tab_width)
+    eq_col = stop_after(start + len("{ ") + max(len(m.designator) for m in members), tab_width)
+    brace_col = stop_after(eq_col + len("= ") + max(len(m.value) for m in members), tab_width)
     return [
         pad(pad("{ " + m.designator, eq_col - start) + "= " + m.value, brace_col - start) + "}"
         for m in members
@@ -1001,7 +1006,7 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
         lead = max(len(row.designator or "") for row in table.rows)
         if table.key_label is not None:
             lead = max(lead, len("// ") + len(table.key_label))
-        eq_col = tab_stop(base + lead, tab_width)  # "]=" when the designator ends on a tab stop
+        eq_col = stop_after(base + lead, tab_width)
         first_col = tab_stop(eq_col + len(DESIGNATED_LEAD), tab_width)
     else:
         # "{" stays on the base indentation; the first value goes on the next tab stop
@@ -1022,7 +1027,7 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
         else:
             cells, header = render_column(values, labels, start, tab_width, table.per_item)
             texts = [header] * table.header_count
-        end = tab_stop(start + max(map(len, [*texts, *cells])), tab_width)
+        end = stop_after(start + max(map(len, [*texts, *cells])), tab_width)
         starts.append(start)
         columns.append(cells)
         headers.append(texts)
@@ -1048,7 +1053,7 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
         bodies.append(pad(render(lead, [cells[r] for cells in columns]), brace_col) + ROW_END)
 
     # Trailing comments start on a shared tab stop, at least one space after "},".
-    comment_col = tab_stop(max(map(len, bodies)) + 1, tab_width)
+    comment_col = stop_after(max(map(len, bodies)), tab_width)
     rows = [
         pad(body, comment_col) + row.comment if row.comment else body
         for body, row in zip(bodies, table.rows, strict=True)

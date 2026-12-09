@@ -25,6 +25,7 @@ from aligny import (
     main,
     resolve_executable,
     split_braced,
+    stop_after,
     tab_stop,
 )
 
@@ -188,6 +189,10 @@ class LayoutTests(unittest.TestCase):
     def test_tab_stop_keeps_columns_already_on_a_stop(self) -> None:
         self.assertEqual([tab_stop(n) for n in (0, 1, 4, 5, 8)], [0, 4, 4, 8, 8])
 
+    def test_stop_after_skips_the_stop_text_ends_on(self) -> None:
+        self.assertEqual([stop_after(n) for n in (0, 1, 3, 4, 5, 8)], [4, 4, 4, 8, 8, 12])
+        self.assertEqual([stop_after(n, 8) for n in (7, 8)], [8, 16])
+
     def test_requested_example(self) -> None:
         source = (
             "  // clang-format off\n"
@@ -197,11 +202,12 @@ class LayoutTests(unittest.TestCase):
             "  // clang-format on\n"
         )
         # Base 2: the first value goes on stop 8, the first one that leaves room for "// ".
+        # '"100usa"' and "100000" end on stops 16 and 28, so their commas skip to 20 and 32.
         expected = (
             "  // clang-format off\n"
-            "  //    name    , cycle , interrupt\n"
-            '  {     "10us"  , 10000 , ISR_10US  },\n'
-            '  {     "100usa", 100000, ISR_100US },\n'
+            "  //    name        , cycle     , interrupt\n"
+            '  {     "10us"      , 10000     , ISR_10US  },\n'
+            '  {     "100usa"    , 100000    , ISR_100US },\n'
             "  // clang-format on\n"
         )
         self.assertEqual(format_source(source), expected)
@@ -212,11 +218,11 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual(format_source(TABLE, tab_width=8), expected)
 
-    def test_value_ending_on_a_stop_gets_no_padding(self) -> None:
-        # "abcd" starts at 4 and ends on stop 8, so its comma follows directly;
-        # "wxyz12" starts at 10 and ends on stop 16, so "}" follows directly.
+    def test_value_ending_on_a_stop_skips_to_the_next_stop(self) -> None:
+        # "abcd" starts at 4 and ends on stop 8, so its comma skips to stop 12;
+        # "wxyz12" starts at 14 and ends on stop 20, so "}" skips to stop 24.
         source = "// clang-format off\n// a, b\n{abcd, wxyz12},\n// clang-format on\n"
-        expected = "// clang-format off\n//  a   , b\n{   abcd, wxyz12},\n// clang-format on\n"
+        expected = "// clang-format off\n//  a       , b\n{   abcd    , wxyz12    },\n// clang-format on\n"
         self.assertEqual(format_source(source), expected)
 
     def test_nested_list_items_are_aligned(self) -> None:
@@ -237,11 +243,12 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual(format_source(source), expected)
 
-    def test_equals_follows_designator_ending_on_a_stop(self) -> None:
-        # "[ABCDEF]" ends on stop 8, so "=" follows directly; "[A]" is padded to it.
+    def test_equals_skips_the_stop_a_designator_ends_on(self) -> None:
+        # "[ABCDEF]" ends on stop 8, so "=" skips to stop 12; "[A]" is padded to it.
         source = "// clang-format off\n// v\n[ABCDEF]={1},\n[A]={2},\n// clang-format on\n"
         expected = (
-            "// clang-format off\n//          v\n[ABCDEF]= { 1   },\n[A]     = { 2   },\n// clang-format on\n"
+            "// clang-format off\n//              v\n"
+            "[ABCDEF]    = { 1   },\n[A]         = { 2   },\n// clang-format on\n"
         )
         self.assertEqual(format_source(source), expected)
 
@@ -253,26 +260,27 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual(format_source(source), expected)
 
-    def test_per_item_equals_signs_follow_the_inclusive_rule(self) -> None:
-        # ".p" and ".q.rst" end on stops 12 and 28, so "=" touches them; ".q.r" is padded.
-        # The first label ".p x" puts ".p" above the designator and "x" above the item.
+    def test_per_item_equals_signs_skip_the_stop_a_designator_ends_on(self) -> None:
+        # ".p" and ".q.rst" end on stops 12 and 32, so "=" skips to 16 and 36; ".q.r" is
+        # padded. The first label ".p x" puts ".p" above the designator and "x" above the item.
         source = (
             "// clang-format off\n// a, .p x, y, z\n"
             "{ 1, .p = { 2, .q.r = 3 }, {.m=4} },\n{ 1, .p = { 2, .q.rst = 3 }, {.m=4} },\n"
             "// clang-format on\n"
         )
         expected = (
-            "// clang-format off\n//  a   , .p    x   , y             ,   z\n"
-            "{   1   , .p= { 2   , .q.r  = 3 }   , { .m  = 4 }   },\n"
-            "{   1   , .p= { 2   , .q.rst= 3 }   , { .m  = 4 }   },\n"
+            "// clang-format off\n//  a   , .p        x   , y                 ,   z\n"
+            "{   1   , .p    = { 2   , .q.r      = 3 }   , { .m  = 4 }   },\n"
+            "{   1   , .p    = { 2   , .q.rst    = 3 }   , { .m  = 4 }   },\n"
             "// clang-format on\n"
         )
         self.assertEqual(format_source(source), expected)
 
     def test_key_label_wins_when_the_label_count_is_ambiguous(self) -> None:
         # Three labels fit "key + one per column" and "one per item": the former wins.
+        # "// k" ends on stop 4, so "=" (and the key label's comma) skip to stop 8.
         source = "// clang-format off\n// k, a, list\n[K] = { 1, { 2, 3 } },\n// clang-format on\n"
-        expected = "// clang-format off\n// k,   a   , list\n[K] = { 1   , { 2, 3 }  },\n// clang-format on\n"
+        expected = "// clang-format off\n// k    ,   a   , list\n[K]     = { 1   , { 2, 3 }  },\n// clang-format on\n"
         self.assertEqual(format_source(source), expected)
 
     def test_designated_cells_keep_their_designator(self) -> None:
