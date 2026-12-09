@@ -123,6 +123,12 @@ repeated headers come out like the first.
   `--clang-format`.
 - `--verbose` prints `Formatting [n/N] FILE ... STATUS` with `OK (x tables found, y
   aligned)`, `SKIPPED (0 tables found)` or `ERROR (...)`; no aligned count in dry runs.
+  It also prints `FILE:LINE: note: table left unchanged: REASON` for every region left
+  unchanged (D17: only with `--verbose`, also in dry runs; never without it, so the
+  on-save run stays quiet). Parsing raises `NotConformant(reason, line)` instead of
+  returning None; `parse_row` returns its reason as a string (cheap on the hot path).
+  The union reading's reason wins over the plain reading's only if the union reading
+  found a union column, or a header label names a column's union (`.cfg.type x`).
 - All diagnostics and status lines go to stderr; stdout carries only `--stdin` output.
 - Exit codes: 0 success, 1 unaligned tables in a dry run, 2 usage, file or clang-format
   errors (2 wins over 1; other files are still processed).
