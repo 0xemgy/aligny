@@ -137,3 +137,77 @@ static const range_t ranges[] = {
     [R_LONG]= { "long"  , { 10  , 2000  }   },
     // clang-format on
 };
+
+/* 12. A union column: every row picks a member (".cfg.digital = { ... }"); each
+ *     type has its own header line. Items are aligned per type, "}" on the widest
+ *     type's stop, so the columns after the union line up again. */
+static const sensor_t sensors[] = {
+    // clang-format off
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
+    //  name    , .cfg.analog       channel , scale , offset, filter_len    , prio
+    {   "door"  , .cfg.digital  = { 3   , false     , 20                }   , 1     },
+    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f, 8         }   , 2     },
+    {   "valve" , .cfg.digital  = { 12  , true      , 5                 }   , 3     },
+    // clang-format on
+};
+
+/* 12a. Header lines may sit between rows and repeat; the layout is the same. */
+static const sensor_t sensors_repeated[] = {
+    // clang-format off
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
+    {   "door"  , .cfg.digital  = { 3   , false     , 20                }   , 1     },
+    {   "valve" , .cfg.digital  = { 12  , true      , 5                 }   , 3     },
+    //  name    , .cfg.analog       channel , scale , offset, filter_len    , prio
+    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f, 8         }   , 2     },
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
+    {   "lid"   , .cfg.digital  = { 7   , false     , 50                }   , 4     },
+    // clang-format on
+};
+
+/* 12b. ".mode" without a type labels every type without a header of its own;
+ *      types with the same labels share item positions; a header for a type no
+ *      row uses is aligned too. */
+static const output_t outputs[] = {
+    // clang-format off
+    //  name    , .mode.blink                       on  , off       , prio
+    //  name    , .mode.pulse                       on  , off       , prio
+    //  name    , .mode.very_long_unused_type       x               , prio
+    //  name    , .mode                             level           , prio
+    {   "led"   , .mode.blink                   = { 100 , 900   }   , 1     },
+    {   "horn"  , .mode.pulse                   = { 5   , 1000  }   , 2     },
+    {   "fan"   , .mode.pwm                     = { 50          }   , 3     },
+    // clang-format on
+};
+
+/* 12c. A union column in designated rows with a key label, next to a nested list;
+ *      chained item designators and a blank line between rows. */
+static const io_t ios[IO_MAX] = {
+    // clang-format off
+    // key          ,   .cfg.digital    pin , .get.digital                              ,   range min   , max
+    // key          ,   .cfg.analog     channel , scale , .get.analog                   ,   range min   , max
+    [IO_DOOR]       = { .cfg.digital= { 3   , .get.digital  = door_get              }   , { 0           , 1     }   },
+
+    [IO_TEMPERATURE]= { .cfg.analog = { 0       , 0.1f  , .get.analog   = temp_get  }   , { -40         , 125   }   },
+    // clang-format on
+};
+
+/* 12d. A member with a single item: ".cfg.digital pin" still labels the union. */
+static const pin_t pins[] = {
+    // clang-format off
+    //  name    , .cfg.digital      pin     , prio
+    {   "door"  , .cfg.digital  = { 3   }   , 1     },
+    {   "lid"   , .cfg.digital  = { 12  }   , 2     },
+    // clang-format on
+};
+
+/* 12e. Blank lines may sit before and after header lines that repeat between rows. */
+static const pin_t pins_spaced[] = {
+    // clang-format off
+    //  name    , .cfg.digital      pin     , prio
+    {   "door"  , .cfg.digital  = { 3   }   , 1     },
+
+    //  name    , .cfg.digital      pin     , prio
+
+    {   "lid"   , .cfg.digital  = { 12  }   , 2     },
+    // clang-format on
+};

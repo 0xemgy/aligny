@@ -22,8 +22,9 @@ that all end with `,` (optionally followed by a `// ...` comment), all positiona
 The header has one label per column, or one label per item of every nested-list column
 (all or nothing); designated tables may have one extra leading label for the key. When
 "key + one per column" and "one per item" give the same count, the key reading wins
-(it was there first). Blank (or whitespace-only) lines are allowed between two rows only; they
-are kept, emptied to their line ending, and the rows around them form one table.
+(it was there first). Blank (or whitespace-only) lines are allowed between two rows only
+(union tables: also around repeated headers, see below); they are kept, emptied to their
+line ending, and the rows around them form one table.
 Blank lines after `off`, between header and first row or before `on`, `/* */` after a
 row, multi-line rows, `{}`, `{ 1, }`, declarations inside the region, nested `off`
 markers and an `off` without `on` make the region (or the rest of the file)
@@ -36,6 +37,21 @@ a designator, `.member = value` or `[i] = value`, if every row of the column use
 same one; different members per row (unions) must use `{ .member = value }`. Items of a
 nested list are plain text: chained designators such as `.get.digital = x` pass as
 items, but a simple `.get = x` next to other items is rejected.
+
+Union column (type punning; decided with the user as D3–D10): exactly one column (D7)
+holds `.cfg.type = { a, b }` in every row, the same `.cfg`, the type free per row, the
+items a nested list. Such a table may have several header lines: the first line is
+one, the others anywhere between rows, repeats allowed. Every header line is complete
+(D5) and all of them have the same labels for the other columns and the key (D8), and
+for the union a first label `.cfg.type first_item` (one type) or `.cfg first_item`
+(every type without a header of its own, D3; rows always name their type). A type
+with two different headers and a row whose type has no header (D4) or whose item
+count differs are non-conformant. A header for a type no row uses is fine (D6).
+Blank lines may sit anywhere after the first row, also around repeated headers (D9),
+but not in the header lines at the top or before `on`. Several header lines without
+a union column are non-conformant. The plain reading is tried first, but a label like
+`.cfg.type pin` above `.cfg.type = ...` cells always means the union reading, also when
+it would fit one label per column (D10).
 
 ## Alignment rules (the user's spec; keep them)
 
@@ -67,6 +83,12 @@ items, but a simple `.get = x` next to other items is rejected.
   column's designator (`.config is_used`) puts that word above the designator. Plain
   designated cells get `=` on the inclusive tab stop too. With one label per column,
   everything stays compact as above.
+- Union columns are always braced rows: `=` on the inclusive tab stop after the widest
+  `.cfg.type` of rows and headers, `= {`, first item on the next tab stop. Types with
+  the same item labels form a group, and each group's items are laid out as above;
+  the closing `}` goes on the widest group's stop for every row, so the columns after
+  it line up. Each header line puts its `.cfg.type` (or `.cfg`) above the designator
+  and its group's labels above the items; repeated headers come out identical.
 - Trailing `//` comments of rows start on a shared tab stop at least one space after `},`.
 - Rows get the indentation of the `off` marker, whatever indentation they had.
 

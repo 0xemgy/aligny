@@ -190,6 +190,85 @@ static const int t[][2] = {
 { 1, 2, 3 },
 // clang-format on
 
+/* Union column: a row's type has no header line. */
+// clang-format off
+// name, .cfg.digital pin, prio
+{ "door", .cfg.digital = { 3 }, 1 },
+{ "temp", .cfg.analog = { 0 }, 2 },
+// clang-format on
+
+/* Union column: one type with two different header lines. */
+// clang-format off
+// name, .cfg.digital pin, prio
+{ "door", .cfg.digital = { 3 }, 1 },
+// name, .cfg.digital port, prio
+{ "lid", .cfg.digital = { 4 }, 1 },
+// clang-format on
+
+/* Union column: header lines with different labels outside the union. */
+// clang-format off
+// name, .cfg.digital pin, prio
+{ "door", .cfg.digital = { 3 }, 1 },
+// id, .cfg.digital pin, prio
+{ "lid", .cfg.digital = { 4 }, 1 },
+// clang-format on
+
+/* Two union columns in one table. */
+// clang-format off
+// name, .a.x p, .b.y q
+{ "door", .a.x = { 3 }, .b.y = { 1 } },
+// clang-format on
+
+/* Union column: rows with different unions. */
+// clang-format off
+// name, .a.x p, prio
+// name, .b.x p, prio
+{ "door", .a.x = { 3 }, 1 },
+{ "lid", .b.x = { 3 }, 1 },
+// clang-format on
+
+/* Union column: a row with more items than its header has labels. */
+// clang-format off
+// name, .cfg.digital pin, prio
+{ "door", .cfg.digital = { 3, 4 }, 1 },
+{ "lid", .cfg.digital = { 3 }, 1 },
+// clang-format on
+
+/* Union column: a blank line between the header lines at the top. */
+// clang-format off
+// name, .cfg.digital pin, prio
+
+// name, .cfg.analog channel, prio
+{ "door", .cfg.digital = { 3 }, 1 },
+// clang-format on
+
+/* Union column: the header does not name the union above its first item. */
+// clang-format off
+// name, pin, prio
+// name, pin, prio
+{ "door", .cfg.digital = { 3 }, 1 },
+// clang-format on
+
+/* Union column: designated items inside the member. */
+// clang-format off
+// name, .cfg.digital pin, prio
+{ "door", .cfg.digital = { .pin = 3 }, 1 },
+// clang-format on
+
+/* Union column: the header has no label for the member's items. */
+// clang-format off
+// name, prio
+{ "door", .cfg.digital = { 3, 4 }, 1 },
+// clang-format on
+
+/* Several header lines without a union column. */
+// clang-format off
+// a, b
+{ 1, 2 },
+// a, b
+{ 1, 2 },
+// clang-format on
+
 /* Nested "off" marker before "on". */
 // clang-format off
 // a, b
