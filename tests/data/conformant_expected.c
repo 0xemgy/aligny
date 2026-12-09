@@ -211,3 +211,28 @@ static const pin_t pins_spaced[] = {
     {   "lid"   , .cfg.digital  = { 12  }   , 2     },
     // clang-format on
 };
+
+/* 12f. Items of a union member may be nested structs (".in_1 = { ... }"): one label
+ *      per item, the first naming the struct; each is laid out like a braced row.
+ *      Labels are compared without the spaces inside them. */
+static const error_cfg_t errors[] = {
+    // clang-format off
+    //  name        , .cfg.single       get     , level                                                             , t_active
+    {   "bool"      , .cfg.single   = { get_bool, HIGH                                                          }   , 10        },
+    //  name        , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op        , t_active
+    {   "logic"     , .cfg.logical  = { .in_1   = { get_a   , HIGH  }   , .in_2 = { get_b   , LOW   }   , OP_AND}   , 20        },
+    {   "logic_long", .cfg.logical  = { .in_1   = { get_c   , LOW   }   , .in_2 = { get_d   , HIGH  }   , OP_OR }   , 30        },
+
+    //  name        , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op        , t_active
+    {   "x"         , .cfg.logical  = { .in_1   = { x       , y     }   , .in_2 = { z       , w     }   , OP_OR }   , 40        },
+    // clang-format on
+};
+
+/* 12g. The first label of a nested struct may leave out its name; it then sits
+ *      above the struct's first item. */
+static const pair_cfg_t pairs[] = {
+    // clang-format off
+    //  name, .cfg.pair             get     , level     , op
+    {   "a" , .cfg.pair = { .in = { get_a   , HIGH  }   , OP_AND}   },
+    // clang-format on
+};

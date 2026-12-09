@@ -269,6 +269,31 @@ static const int t[][2] = {
 { 1, 2 },
 // clang-format on
 
+/* Union column: a nested struct inside a nested struct. */
+// clang-format off
+// name, .cfg.logical .in .sub a, b, c, prio
+{ "door", .cfg.logical = { .in = { .sub = { 1, 2 }, 3 } }, 1 },
+// clang-format on
+
+/* Union column: an array element "[0] = { ... }" as an item of the member. */
+// clang-format off
+// name, .cfg.logical a, b, prio
+{ "door", .cfg.logical = { [0] = { 1, 2 } }, 1 },
+// clang-format on
+
+/* Union column: two rows of one type, one with a nested struct, one without. */
+// clang-format off
+// name, .cfg.logical .in a, b, c, prio
+{ "door", .cfg.logical = { .in = { 1, 2 }, 3 }, 1 },
+{ "lid", .cfg.logical = { 1, 2, 3 }, 2 },
+// clang-format on
+
+/* A nested struct in a nested list outside a union column. */
+// clang-format off
+// name, .cfg .in a, b, c
+{ "door", .cfg = { .in = { 1, 2 }, 3 } },
+// clang-format on
+
 /* Nested "off" marker before "on". */
 // clang-format off
 // a, b
