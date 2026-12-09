@@ -101,11 +101,22 @@ Formatting [3/3] src/c.h ... SKIPPED (0 tables found)
 
 When formatting, `OK` also says how many tables were changed, e.g.
 `OK (3 tables found, 1 aligned)`. With `--verbose`, every `clang-format off` region that
-aligny leaves unchanged also gets a note with the reason, at the line it is about:
+aligny leaves unchanged also gets a note with the reason, at the line and column it is
+about, the line with the place marked, and a hint where the fix is clear:
 
 ```text
-src/a.c:42: note: table left unchanged: this row has 3 values, the first row has 4
+src/a.c:42:5: note: table left unchanged: this row has 1 value, the first row (line 41) has 2
+   42 | { 3 },
+      |     ^
+src/a.c:57:8: note: table left unchanged: the row does not end with "},"
+   57 | { 3, 4 }
+      |        ^
+src/a.c:57:8: hint: add "," after "}"
 ```
+
+Every row with a problem gets a note, up to five per table. A region that does not
+look like a table at all (no line starts with `{` or `[`, as rows do) gets one short
+note, `no table in this region`.
 
 All of this goes to stderr, so with `--stdin` stdout holds only the formatted source.
 `--tab-width N` sets the tab stops (default 4).
