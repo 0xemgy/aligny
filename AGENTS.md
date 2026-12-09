@@ -60,6 +60,16 @@ a union column are non-conformant. The plain reading is tried first, but a label
 `.cfg.type pin` above `.cfg.type = ...` cells always means the union reading, also when
 it would fit one label per column (D10).
 
+Nested structs in a union member (D11–D16): an item of a union member may be
+`.member = { a, b }` with plain items (D11; only in union columns, not in other nested
+lists). The header gives it one label per inner item, the first starting with the
+member's name, `.member a, b` (D12); without the name (`a, b`) it is conformant too,
+and the label just sits above the first inner item (D16). Only one level (D14): `.a = { .b = { ... } }`,
+`[0] = { ... }` and a simple `.x = 1` next to other items stay non-conformant. Rows of
+one group must have the same nested structs at the same positions. Labels are compared
+without the spaces inside them (D15): `.member     a` and `.member a` are the same label;
+repeated headers come out like the first.
+
 ## Alignment rules (the user's spec; keep them)
 
 - Tab stops count from the start of the line; width 4 by default (`--tab-width`).
@@ -96,6 +106,10 @@ it would fit one label per column (D10).
   the closing `}` goes on the widest group's stop for every row, so the columns after
   it line up. Each header line puts its `.cfg.type` (or `.cfg`) above the designator
   and its group's labels above the items; repeated headers come out identical.
+  A nested struct item is laid out like a braced row (D13): `=` on the inclusive tab
+  stop after `.member`, `= {`, its items on tab stops with their labels above, the
+  inner `}` on the inclusive stop after its widest last item, and the member's name
+  above `.member`.
 - Trailing `//` comments of rows start on a shared tab stop at least one space after `},`.
 - Rows get the indentation of the `off` marker, whatever indentation they had.
 

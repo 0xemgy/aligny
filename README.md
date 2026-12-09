@@ -53,7 +53,22 @@ the same labels share positions), and the closing `}` lines up for every type:
     // clang-format on
 ```
 
-Anything else is left unchanged, for example a row whose type has no header line. `aligny --help` lists the options.
+An item of a union member may itself be a struct, `.in_1 = { get_a, HIGH }`. The header
+then has one label per item inside it, the first starting with its name
+(`.in_1 get, level`), and it is laid out like a small row of its own:
+
+```c
+    // clang-format off
+    //  name    , .cfg.single       get     , level                                                             , t_active
+    //  name    , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op        , t_active
+    {   "bool"  , .cfg.single   = { get_bool, HIGH                                                          }   , 10        },
+    {   "logic" , .cfg.logical  = { .in_1   = { get_a   , HIGH  }   , .in_2 = { get_b   , LOW   }   , OP_AND}   , 20        },
+    // clang-format on
+```
+
+Spaces inside a label do not matter when header lines are compared. Anything else is left
+unchanged, for example a row whose type has no header line or a struct inside such a
+struct. `aligny --help` lists the options.
 
 ## Usage
 

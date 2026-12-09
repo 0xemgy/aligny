@@ -64,6 +64,8 @@ NESTED_DESIGNATOR_RE = re.compile(r"^(?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])\s*=(?!=)")
 ITEM_DESIGNATOR_RE = re.compile(r"^((?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])+)\s*=(?!=)\s*")
 # A union member picked per row: ".cfg.digital = { ... }".
 TYPED_DESIGNATOR_RE = re.compile(r"^(\.\s*[A-Za-z_]\w*)\s*(\.\s*[A-Za-z_]\w*)\s*=(?!=)\s*")
+# A union member's item that is a nested struct: ".value_1 = { ... }".
+STRUCT_ITEM_RE = re.compile(r"^(\.\s*[A-Za-z_]\w*)\s*=(?!=)\s*")
 MEMBER_RE = re.compile(r"^\.[A-Za-z_]\w*$")
 
 OPENERS = {"(": ")", "[": "]", "{": "}"}
@@ -113,17 +115,31 @@ class DesignatedCell:
     value: Value
 
 
+# An item of a union member: plain text, or a nested struct ``.value_1 = { a, b }``
+# (a DesignatedCell whose value is a NestedList).
+UnionItem = str | DesignatedCell
+
+
 @dataclass
 class TypedCell:
     """A union member chosen per row, such as ``.cfg.digital = { 3, false, 20 }``."""
 
     prefix: str  # ".cfg", the same in every row
     member: str  # ".digital", the type; it may differ from row to row
-    items: list[str]
+    items: list[UnionItem]
 
     @property
     def designator(self) -> str:
         return self.prefix + self.member
+
+    @property
+    def shape(self) -> tuple[tuple[str | int, ...], ...]:
+        return tuple(cell_shape(item) for item in self.items)
+
+    @property
+    def label_count(self) -> int:
+        """One label per item, and per item of a nested struct."""
+        return sum(item_count(item) for item in self.items)
 
 
 Cell = Value | DesignatedCell | TypedCell
@@ -450,12 +466,25 @@ def compact(text: str) -> str:
 def parse_typed_cell(value: str) -> TypedCell | None:
     """Parse ``.cfg.digital = { a, b }``, or return None."""
     match = TYPED_DESIGNATOR_RE.match(value)
-    if match is None:
+    parts = braced_items(value[match.end() :].strip()) if match else None
+    if match is None or parts is None or "" in parts:
         return None
-    inner = parse_value(value[match.end() :].strip())
-    if not isinstance(inner, NestedList):
+    items = [parse_union_item(part) for part in parts]
+    if None in items:
         return None
-    return TypedCell(compact(match[1]), compact(match[2]), inner.items)
+    return TypedCell(compact(match[1]), compact(match[2]), [item for item in items if item is not None])
+
+
+def parse_union_item(item: str) -> UnionItem | None:
+    """Parse an item of a union member: plain text, or ``.member = { a, b }`` with plain
+    items; None for other designated items and deeper nesting."""
+    if not uses_designator(item):
+        return item
+    match = STRUCT_ITEM_RE.match(item)
+    inner = parse_value(item[match.end() :].strip()) if match else None
+    if match is None or not isinstance(inner, NestedList):
+        return None
+    return DesignatedCell(compact(match[1]), inner)
 
 
 @dataclass
@@ -501,11 +530,19 @@ def split_union_headers(
     for keyed in (False, True) if designated else (False,):
         split = [split_union_header(header, counts, union, prefix, keyed) for header in headers]
         parts = [part for part in split if part is not None]
-        if len(parts) == len(split) and all(
-            (part.key_label, part.labels) == (parts[0].key_label, parts[0].labels) for part in parts
-        ):
+        if len(parts) == len(split) and len({outer_key(part) for part in parts}) == 1:
             return parts
     return None
+
+
+def label_key(labels: list[str]) -> tuple[str, ...]:
+    """Labels as they are compared: the spaces inside a label do not count."""
+    return tuple(" ".join(label.split()) for label in labels)
+
+
+def outer_key(header: UnionHeader) -> tuple[tuple[str, ...], ...]:
+    """The labels of a header line outside the union column, as they are compared."""
+    return (label_key([header.key_label or ""]), *map(label_key, header.labels))
 
 
 def group_union(
@@ -513,27 +550,35 @@ def group_union(
 ) -> UnionColumn | None:
     """Give every row the item labels of its type, or of the header without a type.
 
-    Returns None if a type has two different headers, or a row has no header or a
-    different number of items than its header.
+    Returns None if a type has two different headers, a row has no header or a
+    different number of items than its header has labels (a nested struct takes one
+    label per item), or two rows of a group have different nested structs.
     """
     by_type: dict[str, list[str]] = {}
     for header in headers:
-        if by_type.setdefault(header.word[len(prefix) :], header.items) != header.items:
+        known = by_type.setdefault(header.word[len(prefix) :], header.items)
+        if label_key(known) != label_key(header.items):
             return None
     groups: list[list[str]] = []
+    keys: list[tuple[str, ...]] = []
 
     def group_of(items: list[str]) -> int:
-        if items not in groups:
+        if label_key(items) not in keys:
             groups.append(items)
-        return groups.index(items)
+            keys.append(label_key(items))
+        return keys.index(label_key(items))
 
     header_groups = [(header.word, group_of(header.items)) for header in headers]
     row_groups = []
+    shapes: dict[int, tuple[tuple[str | int, ...], ...]] = {}
     for cell in cells:
         items = by_type.get(cell.member, by_type.get(""))
-        if items is None or len(items) != len(cell.items):
+        if items is None or len(items) != cell.label_count:
             return None
-        row_groups.append(group_of(items))
+        group = group_of(items)
+        if shapes.setdefault(group, cell.shape) != cell.shape:
+            return None
+        row_groups.append(group)
     return UnionColumn(union, groups, row_groups, header_groups)
 
 
@@ -697,7 +742,7 @@ def render_braced_rows(
 def place_items(
     lines: list[str],
     header: str,
-    rows: list[list[str]],
+    rows: list[list[UnionItem]],
     labels: list[str],
     item_col: int,
     start: int,
@@ -707,19 +752,36 @@ def place_items(
 
     The first item goes to ``item_col``; ``lines`` and ``header`` start at ``start``.
     Commas sit on the tab stop at or after the widest entry, label included, and the
-    next item two columns later. Returns the lines, the header and the column for "}".
+    next item two columns later. A nested struct (``.value_1 = { a, b }``, the same in
+    every row) takes one label per item and is laid out like a braced row. Returns the
+    lines, the header and the column for "}".
     """
+    sizes = [item_count(item) for item in rows[0]] if rows else [1] * len(labels)
     end = item_col
-    for k, label in enumerate(labels):
-        texts = align_item_designators([row[k] for row in rows], item_col, tab_width)
+    used = 0
+    for k, size in enumerate(sizes):
+        texts, label = render_items([row[k] for row in rows], labels[used : used + size], item_col, tab_width)
+        used += size
         end = tab_stop(item_col + max([len(label), *map(len, texts)]), tab_width)
         lines = [pad(line, item_col - start) + text for line, text in zip(lines, texts, strict=True)]
         header = pad(header, item_col - start) + label
-        if k < len(labels) - 1:
+        if k < len(sizes) - 1:
             lines = [pad(line, end - start) + "," for line in lines]
             header = pad(header, end - start) + ","
             item_col = end + len(", ")
     return lines, header, end
+
+
+def render_items(
+    items: list[UnionItem], labels: list[str], start: int, tab_width: int
+) -> tuple[list[str], str]:
+    """Render the items in one position of braced cells, and their header text."""
+    structs = [item for item in items if isinstance(item, DesignatedCell)]
+    if structs:
+        values: list[Value] = [item.value for item in structs]
+        return render_braced_rows(structs[0].designator, values, labels, start, tab_width)
+    texts = [item for item in items if isinstance(item, str)]
+    return align_item_designators(texts, start, tab_width), labels[0]
 
 
 def render_union_column(
