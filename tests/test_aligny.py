@@ -23,6 +23,7 @@ from aligny import (
     format_source,
     main,
     resolve_executable,
+    split_braced,
     tab_stop,
 )
 
@@ -81,6 +82,24 @@ class TestDataFiles(unittest.TestCase):
     def test_nonconformant_tables_are_unchanged(self) -> None:
         source = read(NONCONFORMANT)
         self.assertEqual(format_source(source), source)
+
+
+class ScannerTests(unittest.TestCase):
+    def test_splits_on_top_level_commas_and_stops_at_the_closer(self) -> None:
+        group = "{ a, f(b, c), { d, e } }"
+        self.assertEqual(split_braced(group + ", // x"), (len(group) - 1, ["a", "f(b, c)", "{ d, e }"]))
+        self.assertEqual(split_braced("[KEY] = {"), (4, ["KEY"]))
+
+    def test_skips_literals_and_block_comments(self) -> None:
+        text = r"""{ "a,}", '\'', ',', "\"{", /* , } */ x }"""
+        self.assertEqual(
+            split_braced(text), (len(text) - 1, ['"a,}"', r"'\''", "','", r'"\"{"', "/* , } */ x"])
+        )
+
+    def test_rejects_what_is_not_one_balanced_group(self) -> None:
+        for text in ["", "a, b", "{ a ]", "{ (a }", "{ a", "{ a // }", '{ "a }', "{ 'a }", "{ /* a }"]:
+            with self.subTest(text=text):
+                self.assertIsNone(split_braced(text))
 
 
 class LayoutTests(unittest.TestCase):
@@ -538,7 +557,7 @@ class ClangFormatTests(unittest.TestCase):
 
     def fake_clang_format(self, returncode: int = 0, stdout: bytes = b"", stderr: bytes = b""):
         result = subprocess.CompletedProcess([], returncode, stdout, stderr)
-        return mock.patch.object(aligny.subprocess, "run", return_value=result)
+        return mock.patch.object(subprocess, "run", return_value=result)  # aligny imports it when needed
 
     def test_relative_path_is_resolved_against_working_directory(self) -> None:
         with working_directory(self.tmp):

@@ -13,6 +13,13 @@ Context for coding agents working on aligny. User-facing usage is in
   Everything else stays byte-for-byte unchanged, including line endings (CRLF/LF per line).
 - Anything that is not a conformant table is left unchanged; never "fix" or partially
   format ambiguous input.
+- Speed: the editor runs aligny on every save, so for normal files the time is Python's
+  startup. Keep `glob`, `shutil` and `subprocess` imported inside the functions that
+  use them. Rows are scanned by one regex (`TOKEN_RE`) in `split_braced`, which finds
+  the closing bracket and the top-level commas in one pass; each line is parsed once
+  and shared by the plain and the union reading. Do not reintroduce per-character
+  loops or repeated scans: a 2000-row table with 1000-character rows took 2.5 s that way
+  (now 0.46 s).
 
 ## Conformant table
 
@@ -138,6 +145,12 @@ uv run ruff check; uv run ruff format
   uses `coverage[toml]`), no 3.11+ syntax or stdlib. Before pushing, replay the CI test
   steps on 3.10, not just the tests:
   `uv run --isolated --python 3.10 coverage run -m unittest discover -s tests`.
+- Benchmark: `uv run python bench/bench.py` times the alignment in-process and whole
+  `--stdin` runs on generated inputs (ordinary files, 2000-row union tables, also with
+  ~1000-character rows). Compare with `main` via
+  `git show main:src/aligny.py > old.py` and `--baseline old.py` (it also checks that
+  both give the same output); add `--clang-format EXE` for runs with the firmware style.
+  Run it before and after changes to parsing or layout, and on an idle machine.
 - When writing expected output in tests, generate it with aligny and check the columns
   against the rules (e.g. with a small script printing comma positions) instead of
   counting by hand.

@@ -35,12 +35,11 @@ command can serve as the editor's formatter. clang-format is told the file's nam
 
 from __future__ import annotations
 
+# glob, shutil and subprocess are imported where they are needed: an editor runs
+# aligny on every save, and most runs need none of them.
 import argparse
-import glob
 import os
 import re
-import shutil
-import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -70,6 +69,18 @@ MEMBER_RE = re.compile(r"^\.[A-Za-z_]\w*$")
 OPENERS = {"(": ")", "[": "]", "{": "}"}
 CLOSERS = frozenset(OPENERS.values())
 LINE_COMMENT = "//"
+# What the scanner needs from a line: literals and block comments are matched whole
+# (and skipped); brackets, commas and "//" are tokens, and so are a quote or "/*" that
+# do not match as a whole (unterminated). Everything else is skipped by the search.
+TOKEN_RE = re.compile(
+    r"""
+      "(?:[^"\\]|\\.)*"
+    | '(?:[^'\\]|\\.)*'
+    | /\*.*?\*/
+    | (?P<token>//|/\*|["'(){}\[\],])
+    """,
+    re.VERBOSE | re.DOTALL,
+)
 
 HEADER_LEAD = "// "  # the header's first label needs room after "//"
 DESIGNATED_LEAD = "= { "  # exactly one space between "=" and "{"
@@ -190,91 +201,50 @@ class Table:
 # --------------------------------------------------------------------------- scanning
 
 
-def literal_end(text: str, start: int) -> int | None:
-    """Return the index just past the string/char literal starting at ``start``."""
-    quote = text[start]
-    i = start + 1
-    while i < len(text):
-        if text[i] == "\\":
-            i += 2
-        elif text[i] == quote:
-            return i + 1
-        else:
-            i += 1
-    return None
+def split_braced(text: str) -> tuple[int, list[str]] | None:
+    """Find the bracket that closes the opener at ``text[0]``, and split what it encloses
+    on its top-level commas, in one pass; the scan stops at that bracket.
 
-
-def code_chars(text: str) -> list[tuple[int, str]] | None:
-    """Return ``(index, char)`` for every character outside literals and comments.
-
-    A line comment is reported once as ``"//"`` and ends the scan. Returns None if
-    a literal or block comment is unterminated.
+    Literals and block comments are skipped. Returns the closing bracket's index and
+    the stripped parts, or None if the brackets do not match, a literal or block
+    comment is unterminated, or a line comment comes first.
     """
-    result: list[tuple[int, str]] = []
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if ch in "\"'":
-            end = literal_end(text, i)
-            if end is None:
+    if not text or text[0] not in OPENERS:
+        return None
+    stack: list[str] = []  # the closers still expected; text[0] is the first token
+    parts: list[str] = []
+    start = 1
+    for match in TOKEN_RE.finditer(text):
+        token = match["token"]
+        if token is None:  # a whole literal or block comment
+            continue
+        if token in OPENERS:
+            stack.append(OPENERS[token])
+        elif token in CLOSERS:
+            if stack.pop() != token:
                 return None
-            i = end
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            if end < 0:
-                return None
-            i = end + 2
-        elif text.startswith(LINE_COMMENT, i):
-            result.append((i, LINE_COMMENT))
-            break
-        else:
-            result.append((i, ch))
-            i += 1
-    return result
+            if not stack:
+                parts.append(text[start : match.start()])
+                return match.start(), [part.strip() for part in parts]
+        elif token == ",":
+            if len(stack) == 1:
+                parts.append(text[start : match.start()])
+                start = match.end()
+        else:  # "//", or an unterminated literal or block comment
+            return None
+    return None
 
 
 def find_closing(text: str) -> int | None:
     """Return the index of the bracket that closes the opener at ``text[0]``."""
-    chars = code_chars(text)
-    if not chars or chars[0] != (0, text[0]) or text[0] not in OPENERS:
-        return None
-    stack: list[str] = []
-    for i, ch in chars:
-        if ch == LINE_COMMENT:
-            return None
-        if ch in OPENERS:
-            stack.append(OPENERS[ch])
-        elif ch in CLOSERS:
-            if not stack or stack.pop() != ch:
-                return None
-            if not stack:
-                return i
-    return None
+    split = split_braced(text)
+    return None if split is None else split[0]
 
 
-def split_top_level(text: str) -> list[str] | None:
-    """Split on commas that are not nested in brackets, literals or comments."""
-    chars = code_chars(text)
-    if chars is None:
-        return None
-    parts: list[str] = []
-    stack: list[str] = []
-    start = 0
-    for i, ch in chars:
-        if ch == LINE_COMMENT:
-            return None
-        if ch in OPENERS:
-            stack.append(OPENERS[ch])
-        elif ch in CLOSERS:
-            if not stack or stack.pop() != ch:
-                return None
-        elif ch == "," and not stack:
-            parts.append(text[start:i])
-            start = i + 1
-    if stack:
-        return None
-    parts.append(text[start:])
-    return [part.strip() for part in parts]
+def braced_items(value: str) -> list[str] | None:
+    """The items of a value that is one pair of braces, ``{ a, b }``; None for others."""
+    split = split_braced(value) if value.startswith("{") else None
+    return split[1] if split is not None and split[0] == len(value) - 1 else None
 
 
 # --------------------------------------------------------------------------- parsing
@@ -299,15 +269,15 @@ def parse_row(content: str) -> Row | None:
         if not rest.startswith("="):
             return None
         rest = rest[1:].lstrip()
-    if not rest.startswith("{"):
+    split = split_braced(rest) if rest.startswith("{") else None
+    if split is None:
         return None
-    end = find_closing(rest)
-    tail = rest[end + 1 :].strip() if end is not None else ""
+    end, values = split
+    tail = rest[end + 1 :].strip()
     comment = tail[1:].strip()
     if not tail.startswith(",") or (comment and not comment.startswith(LINE_COMMENT)):
         return None
-    values = split_top_level(rest[1:end])
-    if values is None or "" in values:  # also rejects "{}" and "{ 1, 2, }"
+    if "" in values:  # also rejects "{}" and "{ 1, 2, }"
         return None
     return Row(designator, values, comment)
 
@@ -325,14 +295,8 @@ def uses_designator(value: str) -> bool:
     """True if a cell is (or wraps in braces) a designated initializer like ``.analog = 1``."""
     if NESTED_DESIGNATOR_RE.match(value):
         return True
-    if value.startswith("{") and find_closing(value) == len(value) - 1:
-        parts = split_top_level(value[1:-1]) or []
-        return any(uses_designator(part) for part in parts if part)
-    return False
-
-
-def is_braced(value: str) -> bool:
-    return value.startswith("{") and find_closing(value) == len(value) - 1
+    items = braced_items(value)
+    return items is not None and any(uses_designator(item) for item in items if item)
 
 
 def parse_cell(value: str) -> Cell | None:
@@ -353,10 +317,10 @@ def parse_value(value: str) -> Value | None:
     """
     if not value or NESTED_DESIGNATOR_RE.match(value):
         return None
-    if not is_braced(value):
+    parts = braced_items(value)
+    if parts is None:
         return value
-    parts = split_top_level(value[1:-1])
-    if parts is None or "" in parts:
+    if "" in parts:
         return None
     if not any(uses_designator(part) for part in parts):
         return NestedList(parts)
@@ -369,19 +333,37 @@ def parse_value(value: str) -> Value | None:
     return Member(parts[0][: match.end() - 1].strip(), member_value)
 
 
-def parse_cells(rows: list[Row]) -> bool:
-    """Parse every row's cells in place; False if a column is not consistent.
+def parse_cells(rows: list[Row]) -> list[Row] | None:
+    """Return the rows with their cells parsed; None if a column is not consistent.
 
     A column must hold the same kind of cell in every row: plain values,
     ``{ .member = value }`` or nested lists with the same number of items, each
-    with the same designator (``.config = ...``) or none.
+    with the same designator (``.config = ...``) or none. Cells that are parsed
+    already are kept.
     """
+    parsed = []
     for row in rows:
         cells = [parse_cell(value) if isinstance(value, str) else value for value in row.values]
         if None in cells:
-            return False
-        row.values = [cell for cell in cells if cell is not None]
-    return all(len({cell_shape(row.values[k]) for row in rows}) == 1 for k in range(len(rows[0].values)))
+            return None
+        parsed.append(Row(row.designator, [cell for cell in cells if cell is not None], row.comment))
+    if all(len({cell_shape(row.values[k]) for row in parsed}) == 1 for k in range(len(parsed[0].values))):
+        return parsed
+    return None
+
+
+@dataclass
+class Line:
+    """A non-blank line of a region: a row, a header comment, or neither (None, None)."""
+
+    row: Row | None
+    header: list[str] | None
+
+
+def parse_line(line: str) -> Line:
+    content = split_eol(line)[0]
+    row = parse_row(content)
+    return Line(row, None if row is not None else parse_header(content))
 
 
 def parse_table(lines: list[str]) -> Table | None:
@@ -391,7 +373,8 @@ def parse_table(lines: list[str]) -> Table | None:
     """
     if len(lines) < 2:
         return None
-    return parse_plain_table(lines) or parse_union_table(lines)
+    parsed = [parse_line(line) for line in lines]
+    return parse_plain_table(parsed) or parse_union_table(parsed)
 
 
 def rows_match(rows: list[Row]) -> bool:
@@ -401,15 +384,15 @@ def rows_match(rows: list[Row]) -> bool:
     return all(len(row.values) == ncols and (row.designator is not None) == designated for row in rows)
 
 
-def parse_plain_table(lines: list[str]) -> Table | None:
+def parse_plain_table(lines: list[Line]) -> Table | None:
     """Parse a header line followed by rows."""
-    header = parse_header(split_eol(lines[0])[0])
-    parsed = [parse_row(split_eol(line)[0]) for line in lines[1:]]
-    rows = [row for row in parsed if row is not None]
-    if header is None or len(rows) != len(parsed) or not rows_match(rows):
+    header = lines[0].header
+    rows = [line.row for line in lines[1:] if line.row is not None]
+    if header is None or len(rows) != len(lines) - 1 or not rows_match(rows):
         return None
     designated = rows[0].designator is not None
-    if not parse_cells(rows):
+    rows = parse_cells(rows)
+    if rows is None:
         return None
     labels = assign_labels(header, [item_count(cell) for cell in rows[0].values], designated)
     if labels is None:
@@ -554,7 +537,19 @@ def group_union(
     return UnionColumn(union, groups, row_groups, header_groups)
 
 
-def parse_union_table(lines: list[str]) -> Table | None:
+def typed_column(rows: list[Row], column: int) -> list[TypedCell] | None:
+    """The column's cells if every row picks a union member there, else None."""
+    typed = []
+    for row in rows:
+        value = row.values[column]
+        cell = parse_typed_cell(value) if isinstance(value, str) else None
+        if cell is None:
+            return None
+        typed.append(cell)
+    return typed
+
+
+def parse_union_table(lines: list[Line]) -> Table | None:
     """Parse a table with a union column: header lines (the first line is one) and rows.
 
     Exactly one column holds ``.cfg.type = { ... }`` in every row, with the same
@@ -564,28 +559,30 @@ def parse_union_table(lines: list[str]) -> Table | None:
     rows: list[Row] = []
     headers: list[list[str]] = []
     for line in lines:
-        content = split_eol(line)[0]
-        row = parse_row(content)
-        header = parse_header(content)
-        if row is not None:
-            rows.append(row)
-        elif header is not None:
-            headers.append(header)
+        if line.row is not None:
+            rows.append(line.row)
+        elif line.header is not None:
+            headers.append(line.header)
         else:
             return None
-    if not rows or parse_header(split_eol(lines[0])[0]) is None or not rows_match(rows):
+    if not rows or lines[0].header is None or not rows_match(rows):
         return None
-    columns = [k for k in range(len(rows[0].values)) if all(parse_typed_cell(row.values[k]) for row in rows)]
-    if len(columns) != 1:
+    columns = [typed_column(rows, k) for k in range(len(rows[0].values))]
+    union_columns = [(k, typed) for k, typed in enumerate(columns) if typed is not None]
+    if len(union_columns) != 1:
         return None
-    union = columns[0]
-    cells = [parse_typed_cell(row.values[union]) for row in rows]
-    typed = [cell for cell in cells if cell is not None]
+    union, typed = union_columns[0]
     prefix = typed[0].prefix
-    if any(cell.prefix != prefix for cell in typed) or not parse_cells(rows):
+    if any(cell.prefix != prefix for cell in typed):
         return None
-    for row, cell in zip(rows, typed, strict=True):
-        row.values[union] = cell
+    with_union = [
+        Row(row.designator, [*row.values[:union], cell, *row.values[union + 1 :]], row.comment)
+        for row, cell in zip(rows, typed, strict=True)
+    ]
+    parsed = parse_cells(with_union)
+    if parsed is None:
+        return None
+    rows = parsed
     counts = [item_count(cell) for cell in rows[0].values]
     designated = rows[0].designator is not None
     parts = split_union_headers(headers, counts, union, prefix, designated)
@@ -947,6 +944,8 @@ def resolve_executable(name: str) -> str:
     if path.is_dir():
         raise FormatError(f"clang-format executable is a directory: {path}")
     if "/" not in name and "\\" not in name:
+        import shutil
+
         found = shutil.which(name)
         if found is not None:
             return found
@@ -961,6 +960,8 @@ def run_clang_format(executable: str, text: str, filename: str | None) -> str:
     the style may depend on the name (language, main include). Without a name it uses
     the working directory.
     """
+    import subprocess
+
     command = [executable]
     if filename is not None:
         command.append(f"--assume-filename={filename}")
@@ -1087,6 +1088,8 @@ def expand_files(names: list[str]) -> tuple[list[Path], list[str]]:
     for name in names:
         candidates = [name]
         if not GLOB_CHARS.isdisjoint(name) and not Path(name).exists():
+            import glob
+
             # glob.glob, not Path.glob: patterns may be absolute, e.g. C:\src\*.c
             matches = glob.glob(name, recursive=True)  # noqa: PTH207
             candidates = sorted(match for match in matches if Path(match).is_file())
