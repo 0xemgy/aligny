@@ -128,12 +128,30 @@ repeated headers come out like the first.
   `--clang-format`.
 - `--verbose` prints `Formatting [n/N] FILE ... STATUS` with `OK (x tables found, y
   aligned)`, `SKIPPED (0 tables found)` or `ERROR (...)`; no aligned count in dry runs.
-  It also prints `FILE:LINE: note: table left unchanged: REASON` for every region left
-  unchanged (D17: only with `--verbose`, also in dry runs; never without it, so the
-  on-save run stays quiet). Parsing raises `NotConformant(reason, line)` instead of
-  returning None; `parse_row` returns its reason as a string (cheap on the hot path).
-  The union reading's reason wins over the plain reading's only if the union reading
-  found a union column, or a header label names a column's union (`.cfg.type x`).
+  It also notes every region left unchanged (D17: only with `--verbose`, also in dry
+  runs; never without it, so the on-save run stays quiet, D23):
+  - A region that looks like a table gets, per problem, `FILE:LINE:COL: note: table left
+    unchanged: REASON`, then the line with a clang-style `^~~~` marker (D19; columns
+    count tabs like the editor, lines over 100 characters are cut around the column
+    with `...`), then `FILE:LINE:COL: hint: HINT` where the fix is mechanical (D20).
+    Problems without a column (blank lines) have no `:COL` and no excerpt. Reasons
+    that compare with another line name it: `the first row (line 35)`.
+  - Row-level problems (a line that is neither row nor header, value count, mixed
+    `[KEY] =`, unsupported or differently shaped cells, union member problems) are
+    collected for every row; at most 5 per table are shown, then `N more problems in
+    this table not shown` (D22). Other problems stop at the first.
+  - A region that does not look like a table gets only `FILE:LINE: note: no table in
+    this region` at its `off` marker (D21). "Looks like a table" means a line of it
+    starts like a row, with `{` or `[` (`holds_table`, D24); comments do not count, so
+    code with a `// ...` comment stays a short note, while a table with broken rows
+    still gets the details. Marker problems (nested `off`, missing `on`) always do.
+  Parsing raises `NotConformant` with a list of `Problem`s (reason, 1-based file line,
+  0-based column, span, hint) instead of returning None; `parse_row` returns a `Problem`
+  (cheap on the hot path). Columns and excerpts are computed only when a region fails
+  (`row_layout`, `label_spans`), and only for the problems shown, so aligning conformant
+  tables costs nothing extra; check with the benchmark. The union reading's reason wins
+  over the plain reading's only if the union reading found a union column, or a header
+  label names a column's union (`.cfg.type x`).
 - All diagnostics and status lines go to stderr; stdout carries only `--stdin` output.
 - Exit codes: 0 success, 1 unaligned tables in a dry run, 2 usage, file or clang-format
   errors (2 wins over 1; other files are still processed).
@@ -164,6 +182,12 @@ uv run ruff check; uv run ruff format
   swallows the rest of the file: insert new cases before `/* Nested "off" marker`, never
   append them, or they pass trivially. Check that each new case is rejected for the
   reason it is meant to test (`--verbose` prints it).
+- `tests/data/nonconformant_notes.txt` is the `--verbose` output for `nonconformant.c`,
+  run from `tests/data`. After a change to reasons, hints or line numbers (new cases
+  shift them), regenerate it from the repository root with
+  `cd tests/data; uv run python ../../src/aligny.py -n --verbose nonconformant.c 2> nonconformant_notes.txt; cd ../..`
+  and review the diff case by case: each caret on the character at fault, each hint a
+  fix that works.
 - Tests with a real clang-format use `$env:ALIGNY_CLANG_FORMAT`, else the venv's
   clang-format (`dev` group, pinned in `uv.lock`), else PATH; they skip without one, or
   fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage minimum is 90 %.
