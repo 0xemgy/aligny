@@ -24,7 +24,8 @@ cells are laid out like rows, with their items on tab stops. A designator
 shared by every row of a column (``.config = value``) leads its cells.
 
 With ``--clang-format EXE`` the input is passed through clang-format first, so one
-command can serve as the editor's formatter.
+command can serve as the editor's formatter. clang-format is told the file's name
+(``--assume-filename``), so its style is found and applied as for that file.
 """
 
 from __future__ import annotations
@@ -675,10 +676,18 @@ def resolve_executable(name: str) -> str:
     raise FormatError(f"clang-format executable not found: {path}")
 
 
-def run_clang_format(executable: str, text: str) -> str:
-    """Return ``text`` formatted by clang-format (style from the working directory's .clang-format)."""
+def run_clang_format(executable: str, text: str, filename: str | None) -> str:
+    """Return ``text`` formatted by clang-format as if it were the file ``filename``.
+
+    clang-format looks for .clang-format from the directory of ``filename`` upwards, and
+    the style may depend on the name (language, main include). Without a name it uses
+    the working directory.
+    """
+    command = [executable]
+    if filename is not None:
+        command.append(f"--assume-filename={filename}")
     try:
-        result = subprocess.run([executable], input=encode(text), capture_output=True, check=False)
+        result = subprocess.run(command, input=encode(text), capture_output=True, check=False)
     except OSError as exc:
         raise FormatError(f"cannot run {executable}: {exc.strerror or exc}") from exc
     if result.returncode != 0:
@@ -689,15 +698,17 @@ def run_clang_format(executable: str, text: str) -> str:
     return decode(result.stdout)
 
 
-def format_text(text: str, clang_format: str | None, tab_width: int) -> tuple[str, list[TableInfo]]:
+def format_text(
+    text: str, filename: str | None, clang_format: str | None, tab_width: int
+) -> tuple[str, list[TableInfo]]:
     """Optionally run clang-format, then align the tables; also return the tables found."""
     if clang_format is not None:
-        text = run_clang_format(clang_format, text)
+        text = run_clang_format(clang_format, text, filename)
     return align_tables(text, tab_width)
 
 
 def process(
-    text: str, clang_format: str | None, tab_width: int, dry_run: bool
+    text: str, filename: str | None, clang_format: str | None, tab_width: int, dry_run: bool
 ) -> tuple[int, str, list[TableInfo]]:
     """Return the exit code, the resulting text and the tables found.
 
@@ -706,7 +717,7 @@ def process(
     if dry_run:
         tables = align_tables(text, tab_width)[1]
         return (EXIT_UNALIGNED if any(t.changed for t in tables) else EXIT_OK), text, tables
-    formatted, tables = format_text(text, clang_format, tab_width)
+    formatted, tables = format_text(text, filename, clang_format, tab_width)
     return EXIT_OK, formatted, tables
 
 
@@ -738,7 +749,7 @@ def process_file(
 ) -> tuple[int, list[TableInfo]]:
     """Format ``path`` in place, or with ``dry_run`` only check it."""
     original = read_file(path)
-    code, result, tables = process(original, clang_format, tab_width, dry_run)
+    code, result, tables = process(original, str(path), clang_format, tab_width, dry_run)
     if result != original:
         try:
             path.write_bytes(encode(result))
@@ -747,9 +758,15 @@ def process_file(
     return code, tables
 
 
-def process_stdin(clang_format: str | None, tab_width: int, dry_run: bool) -> tuple[int, list[TableInfo]]:
-    """Format standard input to standard output, or with ``dry_run`` only check it."""
-    code, result, tables = process(decode(sys.stdin.buffer.read()), clang_format, tab_width, dry_run)
+def process_stdin(
+    filename: str | None, clang_format: str | None, tab_width: int, dry_run: bool
+) -> tuple[int, list[TableInfo]]:
+    """Format standard input to standard output, or with ``dry_run`` only check it.
+
+    ``filename`` (--assume-filename) is the name clang-format is told, or None.
+    """
+    text = decode(sys.stdin.buffer.read())
+    code, result, tables = process(text, filename, clang_format, tab_width, dry_run)
     if not dry_run:
         sys.stdout.buffer.write(encode(result))
         sys.stdout.flush()
@@ -863,7 +880,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--clang-format",
         metavar="EXE",
         help="run this clang-format first; looked up relative to the working directory, "
-        "and on PATH if EXE has no directory part",
+        "and on PATH if EXE has no directory part; it is told each FILE's name",
+    )
+    parser.add_argument(
+        "--assume-filename",
+        metavar="NAME",
+        help="with --stdin: the name of the file being formatted; clang-format is told "
+        "it (its .clang-format is then found from that file's directory upwards) and "
+        "messages use it instead of <stdin>",
     )
     return parser
 
@@ -880,12 +904,13 @@ def run(args: argparse.Namespace) -> int:
         return EXIT_ERROR
 
     if args.stdin:
-        progress = "Formatting [1/1] <stdin>" if args.verbose else None
+        name = args.assume_filename or "<stdin>"
+        progress = f"Formatting [1/1] {name}" if args.verbose else None
         return report(
-            "<stdin>",
+            name,
             progress,
             args.dry_run,
-            lambda: process_stdin(clang_format, args.tab_width, args.dry_run),
+            lambda: process_stdin(args.assume_filename, clang_format, args.tab_width, args.dry_run),
         )
 
     files, unmatched = expand_files(args.files)
@@ -915,6 +940,10 @@ def main(argv: list[str] | None = None) -> int:
         )
     if args.stdin and args.files:
         parser.error("--stdin reads standard input; do not pass FILE as well")
+    if args.assume_filename is not None and not args.stdin:
+        parser.error("--assume-filename is for --stdin; clang-format is told each FILE's name anyway")
+    if args.assume_filename == "":
+        parser.error("--assume-filename needs a file name")
     if not args.stdin and not args.files:
         parser.error("no FILE given: pass FILE, or --stdin to read standard input")
     if args.stdin and sys.stdin.isatty():

@@ -46,6 +46,7 @@ aligny "src/**/*.c" src/*.h                               # wildcards, also in P
 aligny --clang-format tools/clang-format.exe src/a.c      # clang-format, then align
 aligny --dry-run src/*.c                                  # check only
 Get-Content src/a.c -Raw | aligny --stdin                 # stdin to stdout
+Get-Content src/a.c -Raw | aligny --stdin --assume-filename src/a.c --clang-format clang-format
 ```
 
 `aligny` is the installed command (`uv tool install .` in this repository); without
@@ -71,7 +72,11 @@ Exit status: `0` success, `1` the dry run found unaligned tables, `2` usage, fil
 clang-format errors.
 
 `--clang-format` is resolved relative to the working directory (and on `PATH` for a
-bare name). clang-format takes its style from the `.clang-format` found from the
+bare name). aligny passes each FILE's name to clang-format (`--assume-filename`), so
+clang-format formats it as that file: the `.clang-format` is found from the file's
+directory upwards, and file-name dependent settings apply. With `--stdin`, give the
+name yourself with `--assume-filename NAME`; aligny also uses it instead of `<stdin>`
+in its messages. Without it, clang-format uses the `.clang-format` found from the
 working directory upwards.
 
 ## VS Code
@@ -83,7 +88,7 @@ aligny. The command runs in the workspace root; adjust both paths to that projec
 ```jsonc
 "customLocalFormatters.formatters": [
     {
-        "command": "python tools/aligny/aligny.py --stdin --clang-format ./tools/clang_format/clang-format.exe",
+        "command": "python tools/aligny/aligny.py --stdin --assume-filename \"${file}\" --clang-format ./tools/clang_format/clang-format.exe",
         "languages": ["c", "cpp"]
     }
 ],
