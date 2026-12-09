@@ -23,7 +23,7 @@ static const item_t items[ITEM_COUNT] = {
 };
 
 /* 3. Designated rows with labels for the value columns only. "[LAST_INDEX]" ends on
- *    stop 16, so "=" follows it without padding. */
+ *    stop 16, so "=" skips it and goes to stop 20. */
 static const uint8_t lut[4][2] = {
     // clang-format off
     // lo, hi
@@ -34,8 +34,8 @@ static const uint8_t lut[4][2] = {
 };
 
 /* 4. Tab-stop boundaries: "[ABCDEFGH]" ends at 14, so "=" moves to stop 16;
- *    "abcdef" (8 wide) starts at 20 and ends on stop 28, so its comma follows without
- *    padding; the widest last value "22" ends on stop 32, so "}" follows directly. */
+ *    "abcdef" (8 wide) starts at 20 and ends on stop 28, so its comma skips to stop
+ *    32; the widest last value "22" ends on stop 36, so "}" skips to stop 40. */
 static const pair_t pairs[] = {
     // clang-format off
     // k, a, b
@@ -120,7 +120,7 @@ static const channel_t channels[] = {
 
 /* 11. One header label per nested-list item: braced cells are laid out like rows,
  *     items on tab stops, labels above their items (".getter is_used" is split),
- *     "=" of item designators and "}" on tab stops, touching if they fit. */
+ *     "=" of item designators and "}" on tab stops, at least one space after. */
 static const io_config_t io_configs[IO_HANDLE_MAX] = {
     // clang-format off
     // name, .getter is_used, get, handle, initial_value, range min, max

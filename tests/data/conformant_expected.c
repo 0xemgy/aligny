@@ -4,11 +4,11 @@
 /* 1. Positional rows without indentation; marker indentation (2) is the base. */
 static const isr_config_t isr_configs[] = {
   // clang-format off
-  //    name    , cycle     , interruptaaaaaaaaaaaaaaaaaaa
-  {     "10us"  , 10000     , ISR_CONFIG_HANDLE_10US        },
-  {     "100usa", 100000    , ISR_CONFIG_HANDLE_100US       },
-  {     "1ms"   , 1000000   , ISR_CONFIG_HANDLE_1MS         },
-  {     "10ms"  , 10000000  , ISR_CONFIG_HANDLE_10MS        },
+  //    name        , cycle     , interruptaaaaaaaaaaaaaaaaaaa
+  {     "10us"      , 10000     , ISR_CONFIG_HANDLE_10US        },
+  {     "100usa"    , 100000    , ISR_CONFIG_HANDLE_100US       },
+  {     "1ms"       , 1000000   , ISR_CONFIG_HANDLE_1MS         },
+  {     "10ms"      , 10000000  , ISR_CONFIG_HANDLE_10MS        },
   // clang-format on
 };
 
@@ -23,24 +23,24 @@ static const item_t items[ITEM_COUNT] = {
 };
 
 /* 3. Designated rows with labels for the value columns only. "[LAST_INDEX]" ends on
- *    stop 16, so "=" follows it without padding. */
+ *    stop 16, so "=" skips it and goes to stop 20. */
 static const uint8_t lut[4][2] = {
     // clang-format off
-    //              lo  , hi
-    [0]         = { 0x00, 0xFF  },
-    [1]         = { 0x10, 0xEF  },
-    [LAST_INDEX]= { 0x20, 0xDF  },
+    //                  lo      , hi
+    [0]             = { 0x00    , 0xFF  },
+    [1]             = { 0x10    , 0xEF  },
+    [LAST_INDEX]    = { 0x20    , 0xDF  },
     // clang-format on
 };
 
 /* 4. Tab-stop boundaries: "[ABCDEFGH]" ends at 14, so "=" moves to stop 16;
- *    "abcdef" (8 wide) starts at 20 and ends on stop 28, so its comma follows without
- *    padding; the widest last value "22" ends on stop 32, so "}" follows directly. */
+ *    "abcdef" (8 wide) starts at 20 and ends on stop 28, so its comma skips to stop
+ *    32; the widest last value "22" ends on stop 36, so "}" skips to stop 40. */
 static const pair_t pairs[] = {
     // clang-format off
-    // k        ,   a       , b
-    [ABCDEFGH]  = { "abcdef", 1 },
-    [X]         = { "a"     , 22},
+    // k        ,   a           , b
+    [ABCDEFGH]  = { "abcdef"    , 1     },
+    [X]         = { "a"         , 22    },
     // clang-format on
 };
 
@@ -87,9 +87,9 @@ static const signal_t signals_last[] = {
 static const mode_t modes[] = {
     // clang-format off
     //  name        , flags
-    {   "off"       , 0             },  // default
-    {   "standby"   , F_LOW         },
-    {   "run"       , F_LOW | F_HIGH},  //fast
+    {   "off"       , 0                 },  // default
+    {   "standby"   , F_LOW             },
+    {   "run"       , F_LOW | F_HIGH    },  //fast
     // clang-format on
 };
 
@@ -112,29 +112,29 @@ static const gpio_t gpios[] = {
  *     the aligned value (plain, nested list or nested designator). */
 static const channel_t channels[] = {
     // clang-format off
-    //  name, limits                , gain      , value
-    {   "a" , .limits = { 0,   100 }, .gain = 1 , .value = { .analog    = 1.5f  }   },
-    {   "bb", .limits = { -40, 85  }, .gain = 12, .value = { .digital   = 1u    }   },
+    //  name    , limits                    , gain          , value
+    {   "a"     , .limits = { 0,   100 }    , .gain = 1     , .value = { .analog    = 1.5f  }   },
+    {   "bb"    , .limits = { -40, 85  }    , .gain = 12    , .value = { .digital   = 1u    }   },
     // clang-format on
 };
 
 /* 11. One header label per nested-list item: braced cells are laid out like rows,
  *     items on tab stops, labels above their items (".getter is_used" is split),
- *     "=" of item designators and "}" on tab stops, touching if they fit. */
+ *     "=" of item designators and "}" on tab stops, at least one space after. */
 static const io_config_t io_configs[IO_HANDLE_MAX] = {
     // clang-format off
-    //                      name    , .getter       is_used , get                       , handle            ,   initial_value       ,   range min   , max
-    [IO_HANDLE_START]   = { "START" , .getter   = { false   , .get.digital  = DONT_CARE , H_NONE        }   , { .digital= 0u    }   , { 0           , 1     }   },
-    [IO_HANDLE_SPEED]   = { "SPEED" , .getter   = { true    , .get.analog   = speed_get , H_SPEED_SENSOR}   , { .analog = 0.0f  }   , { -100        , 100   }   },
+    //                      name    , .getter       is_used , get                       , handle                ,   initial_value           ,   range min   , max
+    [IO_HANDLE_START]   = { "START" , .getter   = { false   , .get.digital  = DONT_CARE , H_NONE            }   , { .digital    = 0u    }   , { 0           , 1     }   },
+    [IO_HANDLE_SPEED]   = { "SPEED" , .getter   = { true    , .get.analog   = speed_get , H_SPEED_SENSOR    }   , { .analog     = 0.0f  }   , { -100        , 100   }   },
     // clang-format on
 };
 
 /* 11a. Per-item labels with a label for the key column. */
 static const range_t ranges[] = {
     // clang-format off
-    // key  ,   name    ,   lo  , hi
-    [R_A]   = { "a"     , { 1   , 2     }   },
-    [R_LONG]= { "long"  , { 10  , 2000  }   },
+    // key      ,   name    ,   lo  , hi
+    [R_A]       = { "a"     , { 1   , 2     }   },
+    [R_LONG]    = { "long"  , { 10  , 2000  }   },
     // clang-format on
 };
 
@@ -143,24 +143,24 @@ static const range_t ranges[] = {
  *     type's stop, so the columns after the union line up again. */
 static const sensor_t sensors[] = {
     // clang-format off
-    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
-    //  name    , .cfg.analog       channel , scale , offset, filter_len    , prio
-    {   "door"  , .cfg.digital  = { 3   , false     , 20                }   , 1     },
-    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f, 8         }   , 2     },
-    {   "valve" , .cfg.digital  = { 12  , true      , 5                 }   , 3     },
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms                   , prio
+    //  name    , .cfg.analog       channel , scale , offset    , filter_len        , prio
+    {   "door"  , .cfg.digital  = { 3   , false     , 20                        }   , 1     },
+    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f    , 8             }   , 2     },
+    {   "valve" , .cfg.digital  = { 12  , true      , 5                         }   , 3     },
     // clang-format on
 };
 
 /* 12a. Header lines may sit between rows and repeat; the layout is the same. */
 static const sensor_t sensors_repeated[] = {
     // clang-format off
-    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
-    {   "door"  , .cfg.digital  = { 3   , false     , 20                }   , 1     },
-    {   "valve" , .cfg.digital  = { 12  , true      , 5                 }   , 3     },
-    //  name    , .cfg.analog       channel , scale , offset, filter_len    , prio
-    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f, 8         }   , 2     },
-    //  name    , .cfg.digital      pin , inverted  , debounce_ms           , prio
-    {   "lid"   , .cfg.digital  = { 7   , false     , 50                }   , 4     },
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms                   , prio
+    {   "door"  , .cfg.digital  = { 3   , false     , 20                        }   , 1     },
+    {   "valve" , .cfg.digital  = { 12  , true      , 5                         }   , 3     },
+    //  name    , .cfg.analog       channel , scale , offset    , filter_len        , prio
+    {   "temp"  , .cfg.analog   = { 0       , 0.1f  , -40.0f    , 8             }   , 2     },
+    //  name    , .cfg.digital      pin , inverted  , debounce_ms                   , prio
+    {   "lid"   , .cfg.digital  = { 7   , false     , 50                        }   , 4     },
     // clang-format on
 };
 
@@ -183,11 +183,11 @@ static const output_t outputs[] = {
  *      chained item designators and a blank line between rows. */
 static const io_t ios[IO_MAX] = {
     // clang-format off
-    // key          ,   .cfg.digital    pin , .get.digital                              ,   range min   , max
-    // key          ,   .cfg.analog     channel , scale , .get.analog                   ,   range min   , max
-    [IO_DOOR]       = { .cfg.digital= { 3   , .get.digital  = door_get              }   , { 0           , 1     }   },
+    // key              ,   .cfg.digital        pin , .get.digital                              ,   range min   , max
+    // key              ,   .cfg.analog         channel , scale , .get.analog                   ,   range min   , max
+    [IO_DOOR]           = { .cfg.digital    = { 3   , .get.digital  = door_get              }   , { 0           , 1     }   },
 
-    [IO_TEMPERATURE]= { .cfg.analog = { 0       , 0.1f  , .get.analog   = temp_get  }   , { -40         , 125   }   },
+    [IO_TEMPERATURE]    = { .cfg.analog     = { 0       , 0.1f  , .get.analog   = temp_get  }   , { -40         , 125   }   },
     // clang-format on
 };
 
@@ -217,14 +217,14 @@ static const pin_t pins_spaced[] = {
  *      Labels are compared without the spaces inside them. */
 static const error_cfg_t errors[] = {
     // clang-format off
-    //  name        , .cfg.single       get     , level                                                             , t_active
-    {   "bool"      , .cfg.single   = { get_bool, HIGH                                                          }   , 10        },
-    //  name        , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op        , t_active
-    {   "logic"     , .cfg.logical  = { .in_1   = { get_a   , HIGH  }   , .in_2 = { get_b   , LOW   }   , OP_AND}   , 20        },
-    {   "logic_long", .cfg.logical  = { .in_1   = { get_c   , LOW   }   , .in_2 = { get_d   , HIGH  }   , OP_OR }   , 30        },
+    //  name            , .cfg.single       get         , level                                                             , t_active
+    {   "bool"          , .cfg.single   = { get_bool    , HIGH                                                          }   , 10        },
+    //  name            , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op            , t_active
+    {   "logic"         , .cfg.logical  = { .in_1   = { get_a   , HIGH  }   , .in_2 = { get_b   , LOW   }   , OP_AND    }   , 20        },
+    {   "logic_long"    , .cfg.logical  = { .in_1   = { get_c   , LOW   }   , .in_2 = { get_d   , HIGH  }   , OP_OR     }   , 30        },
 
-    //  name        , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op        , t_active
-    {   "x"         , .cfg.logical  = { .in_1   = { x       , y     }   , .in_2 = { z       , w     }   , OP_OR }   , 40        },
+    //  name            , .cfg.logical      .in_1       get     , level     , .in_2     get     , level     , op            , t_active
+    {   "x"             , .cfg.logical  = { .in_1   = { x       , y     }   , .in_2 = { z       , w     }   , OP_OR     }   , 40        },
     // clang-format on
 };
 
@@ -232,7 +232,7 @@ static const error_cfg_t errors[] = {
  *      above the struct's first item. */
 static const pair_cfg_t pairs[] = {
     // clang-format off
-    //  name, .cfg.pair             get     , level     , op
-    {   "a" , .cfg.pair = { .in = { get_a   , HIGH  }   , OP_AND}   },
+    //  name    , .cfg.pair             get     , level     , op
+    {   "a"     , .cfg.pair = { .in = { get_a   , HIGH  }   , OP_AND    }   },
     // clang-format on
 };

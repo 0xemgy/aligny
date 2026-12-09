@@ -73,42 +73,47 @@ repeated headers come out like the first.
 ## Alignment rules (the user's spec; keep them)
 
 - Tab stops count from the start of the line; width 4 by default (`--tab-width`).
-- `tab_stop(x)` is inclusive: a column already on a stop stays there.
-- Commas and the row's closing `}` follow the inclusive rule: a comma may touch its value
-  (`100000,`) and `}` may touch the last value (`22},`). Exactly one space after every comma.
+- `tab_stop(x)` is inclusive: a column already on a stop stays there. It places what
+  starts a cell (the first value, an item after `{ `).
+- Nothing touches the text before it (D18): every comma, `}` (of a row or a braced cell),
+  `=` and `]=` that goes on a tab stop uses `stop_after(x)`, the first stop *after* the
+  end of the widest text, so a value ending one column before a stop skips that stop:
+  `100000  ,` not `100000,`, `22    },` not `22},`, `[LAST_INDEX]    =` not
+  `[LAST_INDEX]=`. This replaced an earlier rule that let them touch. Exactly one
+  space after every comma.
 - Nested lists `{ a, b }` use no tab stops: one space inside each brace, each item padded
   to the widest item in its position.
-- Designated rows: `=` on the first tab stop at or after the widest `[KEY]` (`]=` is
-  allowed), exactly one space between `=` and `{`, first value on the next tab stop.
+- Designated rows: `=` on the first tab stop after the widest `[KEY]`, exactly one space
+  between `=` and `{`, first value on the next tab stop.
 - Positional rows: `{` on the indentation of the `off` marker;
   `first_col = tab_stop(base + len("// "))`. Do **not** change this to `base + 2`: the
   header's first label shares that column, and `+2` produces `//name` whenever `base + 2`
   is a tab stop (indent 2 or 6 with width 4). This was checked and decided; see git history.
-- Nested `{ .member = value }`: `=` at least one space after the widest member (not
-  inclusive, unlike top-level `]=`), inner `}` inclusive.
+- Nested `{ .member = value }`: `=` and the inner `}` on the tab stop after the widest
+  member and value.
 - Designated cells: `.member = ` (one space around `=`) leads the cell at the column
   start; the value after it is aligned as if its column started there.
 - Per-item header labels switch the table to "braced rows" (the user specified this by
   hand in `conformant_expected.c` case 11): every braced cell (list or
   `{ .member = value }`, designated or not) is laid out like a row. `.config` then
-  `=` on the inclusive tab stop (`.p=` may touch), `= {`, first item on the next tab stop;
-  each item's comma and the closing `}` on the inclusive tab stop after the widest
+  `=` on the tab stop after it, `= {`, first item on the next tab stop;
+  each item's comma and the closing `}` on the tab stop after the widest
   entry of that position, label included; next item two columns after the comma.
-  Designated items (`.get.digital = x`, chains allowed) get `=` on the inclusive tab
+  Designated items (`.get.digital = x`, chains allowed) get `=` on the tab
   stop after the widest designator, value one space after. Labels sit above their
   items and header commas above the row commas; a first label starting with the
   column's designator (`.config is_used`) puts that word above the designator. Plain
-  designated cells get `=` on the inclusive tab stop too. With one label per column,
-  everything stays compact as above.
-- Union columns are always braced rows: `=` on the inclusive tab stop after the widest
+  designated cells get `=` on the tab stop after the designator too. With one label
+  per column, everything stays compact as above.
+- Union columns are always braced rows: `=` on the tab stop after the widest
   `.cfg.type` of rows and headers, `= {`, first item on the next tab stop. Types with
   the same item labels form a group, and each group's items are laid out as above;
   the closing `}` goes on the widest group's stop for every row, so the columns after
   it line up. Each header line puts its `.cfg.type` (or `.cfg`) above the designator
   and its group's labels above the items; repeated headers come out identical.
-  A nested struct item is laid out like a braced row (D13): `=` on the inclusive tab
+  A nested struct item is laid out like a braced row (D13): `=` on the tab
   stop after `.member`, `= {`, its items on tab stops with their labels above, the
-  inner `}` on the inclusive stop after its widest last item, and the member's name
+  inner `}` on the stop after its widest last item, and the member's name
   above `.member`.
 - Trailing `//` comments of rows start on a shared tab stop at least one space after `},`.
 - Rows get the indentation of the `off` marker, whatever indentation they had.
