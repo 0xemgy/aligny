@@ -18,6 +18,7 @@ import aligny
 from aligny import (
     FormatError,
     TableInfo,
+    align_regions,
     align_tables,
     expand_files,
     format_source,
@@ -82,6 +83,87 @@ class TestDataFiles(unittest.TestCase):
     def test_nonconformant_tables_are_unchanged(self) -> None:
         source = read(NONCONFORMANT)
         self.assertEqual(format_source(source), source)
+
+
+class ReasonTests(unittest.TestCase):
+    """Why a region is left unchanged: one note per region, at the line it is about."""
+
+    def skipped(self, source: str) -> list[tuple[int, str]]:
+        return [(region.line, region.reason) for region in align_regions(source)[2]]
+
+    def test_every_nonconformant_region_gets_one_reason(self) -> None:
+        source = read(NONCONFORMANT)
+        lines = source.splitlines()
+        markers = [k for k, line in enumerate(lines, 1) if re.match(r"\s*// clang-format off", line)]
+        skipped = self.skipped(source)
+        # one region holds a nested "off", which belongs to it
+        self.assertEqual(len(skipped), len(markers) - 1)
+        self.assertTrue(all(reason for _, reason in skipped))
+        for line, _ in skipped:  # each note points into its own region or at its marker
+            self.assertTrue(any(marker <= line for marker in markers))
+
+    def test_conformant_tables_get_no_reason(self) -> None:
+        self.assertEqual(self.skipped(read(CONFORMANT_INPUT)), [])
+
+    def test_reason_points_at_the_line(self) -> None:
+        cases = {
+            "// a, b\n{ 1, 2 },\nint x;\n": (
+                4,
+                'neither a row "{ ... }," nor a header comment "// label, ..."',
+            ),
+            "// a, b\n{ 1, 2 },\n\n": (4, 'a blank line before "clang-format on"'),
+            "// a, b\n\n{ 1, 2 },\n": (3, "a blank line before the first row"),
+            "// a, b\n{ 1, 2 },\n{ 1 },\n": (4, "this row has 1 value, the first row has 2"),
+            "// a, b\n{ 1, 2 },\n{ 1, { 2 } },\n": (
+                4,
+                "column 2 has a list of 1 item here, but a plain value in the first row",
+            ),
+            "// k, a\n[K = { 1 },\n": (3, 'the "[" of the key is not closed'),
+            "// k, a\n[K] { 1 },\n": (3, 'the key is not followed by "="'),
+            "// a\n// b\n": (2, "the table has no rows"),
+            '// n, .c.d x, p\n{ "a", .c.d = { 3 }, 1 },\n// n, .c.e, p\n{ "b", .c.e = { 1 }, 2 },\n': (
+                4,
+                'label 2 has no label for the first item after ".c.e"',
+            ),
+            "": (1, "the region is empty"),
+            "// a\n": (2, "a table needs a header line and at least one row"),
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                source = f"// clang-format off\n{body}// clang-format on\n"
+                self.assertEqual(self.skipped(source), [expected])
+
+    def test_union_header_line_with_too_many_labels(self) -> None:
+        source = (
+            "// clang-format off\n"
+            "// name, .cfg.digital pin, prio\n"
+            '{ "door", .cfg.digital = { 3 }, 1 },\n'
+            "// name, .cfg.analog channel, scale, extra, prio\n"
+            '{ "temp", .cfg.analog = { 0, 1 }, 2 },\n'
+            "// clang-format on\n"
+        )
+        self.assertEqual(
+            self.skipped(source),
+            [(4, "this header line has 3 labels for the items of .cfg.analog, its rows have 2")],
+        )
+
+    def test_union_reason_needs_a_header_that_names_the_union(self) -> None:
+        # ".x.y = 1" without a union label is a plain value: the header count is the reason
+        plain = "// clang-format off\n// a, b, c\n{ .x.y = 1, 2 },\n// clang-format on\n"
+        self.assertEqual(self.skipped(plain), [(2, "the header has 3 labels, the rows need 2")])
+        union = "// clang-format off\n// .x.y a, b, c\n{ .x.y = 1, 2 },\n// clang-format on\n"
+        self.assertEqual(self.skipped(union)[0][0], 3)
+        self.assertIn("not a supported union member", self.skipped(union)[0][1])
+
+    def test_markers_without_a_region(self) -> None:
+        self.assertEqual(
+            self.skipped("int x;\n// clang-format off\nint y;\n"),
+            [(2, 'no "clang-format on" after this "clang-format off"')],
+        )
+        self.assertEqual(
+            self.skipped("// clang-format off\n// clang-format off\n// clang-format on\n"),
+            [(2, 'a second "clang-format off" before "clang-format on"')],
+        )
 
 
 class ScannerTests(unittest.TestCase):
@@ -482,6 +564,21 @@ class DryRunAndVerboseTests(unittest.TestCase):
 
     def test_without_verbose_formatting_prints_nothing(self) -> None:
         self.assertEqual(self.run_main(str(self.first), str(self.second)), (0, "", ""))
+
+    def test_verbose_notes_why_a_region_is_left_unchanged(self) -> None:
+        self.plain.write_bytes(b"int x;\n// clang-format off\n// a, b, c\n{ 1, 2 },\n// clang-format on\n")
+        for args in (["--verbose"], ["--verbose", "-n"]):
+            with self.subTest(args=args):
+                status, out, err = self.run_main(*args, str(self.plain))
+                self.assertEqual((status, out), (0, ""))
+                self.assertEqual(
+                    err,
+                    f"Formatting [1/1] {self.plain} ... SKIPPED (0 tables found)\n"
+                    f"{self.plain}:3: note: table left unchanged: the header has 3 labels, the rows need 2\n",
+                )
+
+    def test_dry_run_without_verbose_prints_no_notes(self) -> None:
+        self.assertEqual(self.run_main("-n", str(NONCONFORMANT)), (0, "", ""))
 
     def test_tab_width_option(self) -> None:
         status, _, _ = self.run_main("--tab-width", "8", str(self.second))

@@ -96,8 +96,14 @@ Formatting [3/3] src/c.h ... SKIPPED (0 tables found)
 ```
 
 When formatting, `OK` also says how many tables were changed, e.g.
-`OK (3 tables found, 1 aligned)`. All of this goes to stderr, so with `--stdin` stdout
-holds only the formatted source.
+`OK (3 tables found, 1 aligned)`. With `--verbose`, every `clang-format off` region that
+aligny leaves unchanged also gets a note with the reason, at the line it is about:
+
+```text
+src/a.c:42: note: table left unchanged: this row has 3 values, the first row has 4
+```
+
+All of this goes to stderr, so with `--stdin` stdout holds only the formatted source.
 `--tab-width N` sets the tab stops (default 4).
 
 Exit status: `0` success, `1` the dry run found unaligned tables, `2` usage, file or
