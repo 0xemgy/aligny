@@ -13,6 +13,13 @@ Context for coding agents working on aligny. User-facing usage is in
   Everything else stays byte-for-byte unchanged, including line endings (CRLF/LF per line).
 - Anything that is not a conformant table is left unchanged; never "fix" or partially
   format ambiguous input.
+- Speed: the editor runs aligny on every save, so for normal files the time is Python's
+  startup. Keep `glob`, `shutil` and `subprocess` imported inside the functions that
+  use them. Rows are scanned by one regex (`TOKEN_RE`) in `split_braced`, which finds
+  the closing bracket and the top-level commas in one pass; each line is parsed once
+  and shared by the plain and the union reading. Do not reintroduce per-character
+  loops or repeated scans: a 2000-row table with 1000-character rows took 2.5 s that way
+  (now 0.46 s).
 
 ## Conformant table
 
