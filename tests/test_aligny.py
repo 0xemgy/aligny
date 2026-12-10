@@ -461,10 +461,13 @@ class FileModeTests(unittest.TestCase):
         self.assertIn(message, err.getvalue())
 
     def test_no_file_and_no_stdin_is_a_usage_error(self) -> None:
-        self.assert_usage_error([], "no FILE given: pass FILE, or --stdin")
+        self.assert_usage_error([], "no FILE given: pass FILE, --files LIST, or --stdin")
 
     def test_stdin_with_file_is_a_usage_error(self) -> None:
-        self.assert_usage_error(["--stdin", "a.c"], "do not pass FILE as well")
+        self.assert_usage_error(["--stdin", "a.c"], "do not pass FILE or --files as well")
+
+    def test_stdin_with_file_list_is_a_usage_error(self) -> None:
+        self.assert_usage_error(["--stdin", "--files", "list.txt"], "do not pass FILE or --files as well")
 
     def test_assume_filename_without_stdin_is_a_usage_error(self) -> None:
         self.assert_usage_error(["--assume-filename", "a.c", "a.c"], "--assume-filename is for --stdin")
@@ -706,6 +709,91 @@ class WildcardTests(unittest.TestCase):
         self.assertEqual(err.getvalue(), "aligny: no file matches: src/*.cpp\n")
         self.assertEqual((self.tmp / "src/a.h").read_bytes(), ALIGNED_TABLE.encode())
         self.assertEqual((self.tmp / "src/b.c").read_bytes(), TABLE.encode())
+
+
+class FileListTests(unittest.TestCase):
+    """--files LIST: FILE names one per line, as clang-format's --files."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        for name in ("a.c", "src/b.c", "src/c.h", "src/d.c"):
+            (self.tmp / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.tmp / name).write_bytes(TABLE.encode())
+
+    def write_list(self, name: str, data: bytes) -> None:
+        (self.tmp / name).parent.mkdir(parents=True, exist_ok=True)
+        (self.tmp / name).write_bytes(data)
+
+    def run_main(self, *argv: str) -> tuple[int, str]:
+        with working_directory(self.tmp), contextlib.redirect_stderr(io.StringIO()) as err:
+            code = main(list(argv))
+        return code, err.getvalue()
+
+    def formatted(self) -> list[str]:
+        names = ("a.c", "src/b.c", "src/c.h", "src/d.c")
+        return [name for name in names if (self.tmp / name).read_bytes() == ALIGNED_TABLE.encode()]
+
+    def progress(self, stderr: str) -> list[str]:
+        return [line.split("] ")[1].split(" ...")[0].replace("\\", "/") for line in stderr.splitlines()]
+
+    def test_files_from_the_list_after_file_arguments(self) -> None:
+        self.write_list("list.txt", b"src/b.c\r\n\r\n  \r\nsrc/*.h\r\n")
+        code, err = self.run_main("--verbose", "a.c", "--files", "list.txt")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.progress(err), ["a.c", "src/b.c", "src/c.h"])
+        self.assertEqual(self.formatted(), ["a.c", "src/b.c", "src/c.h"])
+
+    def test_names_are_relative_to_the_working_directory_not_the_list(self) -> None:
+        self.write_list("lists/list.txt", b"src/d.c\n")
+        self.assertEqual(self.run_main("--files=lists/list.txt"), (0, ""))
+        self.assertEqual(self.formatted(), ["src/d.c"])
+
+    def test_repeated_lists_are_all_read_and_duplicates_formatted_once(self) -> None:
+        self.write_list("one.txt", b"src/b.c\na.c\n")
+        self.write_list("two.txt", b"a.c\nsrc/d.c")
+        code, err = self.run_main("--verbose", "--files", "one.txt", "--files", "two.txt")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.progress(err), ["src/b.c", "a.c", "src/d.c"])
+
+    def test_utf8_and_utf16_lists_with_byte_order_mark(self) -> None:
+        self.write_list("utf8.txt", "a.c\n".encode("utf-8-sig"))
+        self.write_list("utf16.txt", "src/b.c\r\n".encode("utf-16"))  # Windows PowerShell's ">"
+        self.assertEqual(self.run_main("--files", "utf8.txt", "--files", "utf16.txt"), (0, ""))
+        self.assertEqual(self.formatted(), ["a.c", "src/b.c"])
+
+    def test_empty_list_formats_nothing(self) -> None:
+        self.write_list("empty.txt", b"\r\n")
+        self.assertEqual(self.run_main("--files", "empty.txt"), (0, ""))
+        self.assertEqual(self.formatted(), [])
+
+    def test_missing_list_is_an_error_but_other_files_are_formatted(self) -> None:
+        code, err = self.run_main("a.c", "--files", "missing.txt")
+        self.assertEqual(code, 2)
+        self.assertRegex(err, r"^aligny: cannot read file list .*missing\.txt: ")
+        self.assertEqual(self.formatted(), ["a.c"])
+
+    def test_list_that_is_not_text_is_an_error(self) -> None:
+        self.write_list("binary.txt", b"a.c\n\xff\xff\n")
+        code, err = self.run_main("--files", "binary.txt")
+        self.assertEqual(code, 2)
+        self.assertIn("is not UTF-8 or UTF-16", err)
+        self.assertEqual(self.formatted(), [])
+
+    def test_missing_file_in_the_list_is_an_error_but_the_others_are_formatted(self) -> None:
+        self.write_list("list.txt", b"a.c\nmissing.c\nsrc/*.cpp\nsrc/b.c\n")
+        code, err = self.run_main("--files", "list.txt")
+        self.assertEqual(code, 2)
+        self.assertIn("aligny: no file matches: src/*.cpp\n", err)
+        self.assertIn("file not found: ", err)
+        self.assertEqual(self.formatted(), ["a.c", "src/b.c"])
+
+    def test_dry_run_checks_the_listed_files(self) -> None:
+        self.write_list("list.txt", b"a.c\n")
+        code, err = self.run_main("--dry-run", "--files", "list.txt")
+        self.assertEqual(code, 1)
+        self.assertEqual(err, "a.c:2:1: error: table should be aligned\n")
+        self.assertEqual(self.formatted(), [])
 
 
 class ClangFormatTests(unittest.TestCase):
