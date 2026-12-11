@@ -650,6 +650,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual((status, out), (1, ""))
         self.assertEqual(
             err,
+            "Aligny-formatting 3 files\n"
             f"Formatting [1/3] {self.first} ... ERROR (1 table found)\n"
             f"{self.first}:3:1: error: table should be aligned\n"
             f"Formatting [2/3] {self.second} ... OK (1 table found)\n"
@@ -661,6 +662,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual((status, out), (0, ""))
         self.assertEqual(
             err,
+            "Aligny-formatting 3 files\n"
             f"Formatting [1/3] {self.first} ... OK (1 table found, 1 aligned)\n"
             f"Formatting [2/3] {self.second} ... OK (1 table found, 0 aligned)\n"
             f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables found)\n",
@@ -672,7 +674,10 @@ class DryRunAndVerboseTests(unittest.TestCase):
     def test_table_count_is_plural(self) -> None:
         self.second.write_bytes((ALIGNED_TABLE * 2).encode())
         _, _, err = self.run_main("--verbose", str(self.second))
-        self.assertEqual(err, f"Formatting [1/1] {self.second} ... OK (2 tables found, 0 aligned)\n")
+        self.assertEqual(
+            err,
+            f"Aligny-formatting 1 file\nFormatting [1/1] {self.second} ... OK (2 tables found, 0 aligned)\n",
+        )
 
     def test_errors_exit_with_2_and_win_over_unaligned_tables(self) -> None:
         missing = self.tmp / "missing.c"
@@ -680,6 +685,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual((status, out), (2, ""))
         self.assertEqual(
             err,
+            "Aligny-formatting 2 files\n"
             f"Formatting [1/2] {self.first} ... ERROR (1 table found)\n"
             f"{self.first}:3:1: error: table should be aligned\n"
             f"Formatting [2/2] {missing} ... ERROR\n"
@@ -741,7 +747,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
             "      | ^\n"
             f"{self.plain}:3:1: note: labels: a, b, c; values of the first row (line 4): 1, 2\n"
         )
-        status = f"Formatting [1/1] {self.plain} ... "
+        status = f"Aligny-formatting 1 file\nFormatting [1/1] {self.plain} ... "
         cases = {
             (): (0, errors),
             ("-n",): (1, errors),
@@ -754,7 +760,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
 
     def test_regions_without_a_table_are_noted_only_with_vv(self) -> None:
         self.plain.write_bytes(b"// clang-format off\n#define A 1\n// clang-format on\n")
-        skipped = f"Formatting [1/1] {self.plain} ... SKIPPED (0 tables found)\n"
+        skipped = f"Aligny-formatting 1 file\nFormatting [1/1] {self.plain} ... SKIPPED (0 tables found)\n"
         self.assertEqual(self.run_main("-v", str(self.plain)), (0, "", skipped))
         self.assertEqual(
             self.run_main("--verbose", "--verbose", str(self.plain)),
@@ -783,8 +789,14 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.plain.write_bytes(b"// clang-format off\n{ 1 },\n// clang-format on\n")
         status, _, err = self.run_main("-n", "-v", str(self.second), str(self.plain))
         self.assertEqual(status, 1)
-        self.assertEqual(err.splitlines()[0], f"Formatting [1/2] {self.second} ... OK (1 table found)")
-        self.assertEqual(err.splitlines()[1], f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)")
+        self.assertEqual(
+            err.splitlines()[:3],
+            [
+                "Aligny-formatting 2 files",
+                f"Formatting [1/2] {self.second} ... OK (1 table found)",
+                f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)",
+            ],
+        )
         self.assertEqual(self.run_main(str(self.second), str(self.plain))[0], 0)
 
     def test_formatting_on_stdin_keeps_its_output_despite_errors(self) -> None:
@@ -883,7 +895,10 @@ class FileListTests(unittest.TestCase):
         return [name for name in names if (self.tmp / name).read_bytes() == ALIGNED_TABLE.encode()]
 
     def progress(self, stderr: str) -> list[str]:
-        return [line.split("] ")[1].split(" ...")[0].replace("\\", "/") for line in stderr.splitlines()]
+        """The files of the progress lines, after the start line with their number (D40)."""
+        start, *lines = stderr.splitlines()
+        self.assertEqual(start, f"Aligny-formatting {len(lines)} files")
+        return [line.split("] ")[1].split(" ...")[0].replace("\\", "/") for line in lines]
 
     def test_files_from_the_list_after_file_arguments(self) -> None:
         self.write_list("list.txt", b"src/b.c\r\n\r\n  \r\nsrc/*.h\r\n")

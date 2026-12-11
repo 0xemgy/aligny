@@ -1795,7 +1795,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="count",
         default=0,
-        help='print "Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
+        help='print "Aligny-formatting N files" first (not with --stdin), then '
+        '"Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
         '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
         '"SKIPPED (0 tables found)" or "ERROR"; give it twice (-vv) to also note '
         '"FILE:LINE: info: no table in this region"',
@@ -1856,6 +1857,8 @@ def run(args: argparse.Namespace) -> int:
     for pattern in unmatched:
         error(f"no file matches: {pattern}")
         status = EXIT_ERROR
+    if args.verbose and files:
+        print(f"Aligny-formatting {plural(len(files), 'file')}", file=sys.stderr)  # D40
     for number, path in enumerate(files, 1):
         code = report(
             str(path),

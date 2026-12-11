@@ -1,3 +1,4 @@
+Aligny-formatting 1 file
 Formatting [1/1] nonconformant.c ... ERROR (0 tables found)
 nonconformant.c:8:1: error: table left unchanged: the table does not start with a header comment "// label, ..."
     8 | { 1, 2 },
