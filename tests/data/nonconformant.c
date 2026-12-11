@@ -257,6 +257,23 @@ static const int t[][2] = {
 { "door", .cfg = { .in = { 1, 2 }, 3 } },
 // clang-format on
 
+/* A label for the [KEY] column of designated rows, which takes none (D39). */
+static const item_t keyed_items[] = {
+    // clang-format off
+    // key, name, value
+    [ITEM_A] = { "a", 1 },
+    [ITEM_B] = { "bb", 22 },
+    // clang-format on
+};
+
+/* Union column: a label for the [KEY] column of designated rows (D39). */
+static const io_t keyed_ios[IO_MAX] = {
+    // clang-format off
+    // key, .cfg pin, .get.digital
+    [IO_DOOR] = { .cfg.digital = { 3, .get.digital = door_get } },
+    // clang-format on
+};
+
 /* Nested "off" marker before "on". */
 // clang-format off
 // a, b

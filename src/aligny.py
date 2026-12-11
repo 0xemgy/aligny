@@ -257,7 +257,6 @@ class UnionColumn:
 @dataclass
 class Table:
     labels: list[list[str]]  # per value column: one label, or one per nested-list item
-    key_label: str | None  # extra leading header label for the designator column
     rows: list[Row]
     per_item: bool = False  # the header labels every nested-list item
     union: UnionColumn | None = None  # only tables with a union column have several headers
@@ -723,27 +722,37 @@ def parse_plain_table(lines: list[Line]) -> Table:
     designated = raw[0].designator is not None
     rows = parse_cells(raw)
     counts = [item_count(cell) for cell in rows[0].values]
-    labels = assign_labels(header, counts, designated)
+    labels = assign_labels(header, counts)
     if labels is None:
+        if designated and assign_labels(header[1:], counts) is not None:
+            raise NotConformant.of([key_label_problem(lines[0])])
         values = ", ".join(map(str, raw[0].values))
         raise NotConformant(
-            label_count_problem(len(header), counts, designated),
+            label_count_problem(len(header), counts),
             lines[0].number,
             comment_column(lines[0].text),
             hint=f"labels: {shorten(', '.join(header))}; values of the first row (line {raw[0].line}): "
             f"{shorten(values)}",
         )
-    key_label, column_labels, per_item = labels
+    column_labels, per_item = labels
     columns = [[row.values[k] for row in rows] for k in range(len(column_labels))]
     if any(labels_union(column[0], cells) for column, cells in zip(column_labels, columns, strict=True)):
         raise NotConformant("a union header", lines[0].number)  # parse_union_table decides
-    return Table(column_labels, key_label, rows, per_item)
+    return Table(column_labels, rows, per_item)
 
 
-def label_count_problem(labels: int, counts: list[int], designated: bool) -> str:
+def key_label_problem(line: Line) -> Problem:
+    """A header whose labels would fit with the first one left out: a label for the
+    ``[KEY]`` column, which takes none (D39)."""
+    label = (line.header or [""])[0]
+    start, length = label_spans(line.text)[0]
+    reason = f'label 1 ("{label}") labels the [KEY] column, which takes no label'
+    return Problem(reason, line.number, start, length, f'remove "{label}" and its comma')
+
+
+def label_count_problem(labels: int, counts: list[int]) -> str:
     """Say how many labels a header may have, for messages."""
-    sizes = {sum(counts), len(counts)}
-    allowed = sorted(sizes | ({size + 1 for size in sizes} if designated else set()))
+    allowed = sorted({sum(counts), len(counts)})
     return f"the header has {plural(labels, 'label')}, the rows need {' or '.join(map(str, allowed))}"
 
 
@@ -765,24 +774,18 @@ def labels_union(label: str, cells: list[Cell]) -> bool:
     return any(words[0] == prefix or words[0].startswith(prefix + ".") for prefix in prefixes)
 
 
-def assign_labels(
-    header: list[str], counts: list[int], designated: bool
-) -> tuple[str | None, list[list[str]], bool] | None:
+def assign_labels(header: list[str], counts: list[int]) -> tuple[list[list[str]], bool] | None:
     """Split the header labels over the columns, or return None if they do not fit.
 
     Every column gets one label, or every nested-list column gets one label per item
-    (``counts``); designated tables may have an extra leading label for the key. The
-    first reading that fits wins, so when "key + one per column" and "one per item"
-    have the same number of labels, the header is read as the former.
+    (``counts``). The ``[KEY]`` of designated rows takes no label (D39), so a count
+    never fits two readings with different columns.
     """
     for per_item in (False, True):
         sizes = counts if per_item else [1] * len(counts)
-        for keyed in (False, True) if designated else (False,):
-            if len(header) != keyed + sum(sizes):
-                continue
-            labels = iter(header[keyed:])
-            columns = [[next(labels) for _ in range(size)] for size in sizes]
-            return (header[0] if keyed else None), columns, per_item
+        if len(header) == sum(sizes):
+            labels = iter(header)
+            return [[next(labels) for _ in range(size)] for size in sizes], per_item
     return None
 
 
@@ -818,7 +821,6 @@ def parse_union_item(item: str) -> UnionItem | None:
 class UnionHeader:
     """One header line of a table with a union column, split over its columns."""
 
-    key_label: str | None
     labels: list[list[str]]  # per column; empty for the union column
     word: str  # ".cfg.digital" (one type) or ".cfg" (every type without its own header)
     items: list[str]  # the labels of the union member's items
@@ -827,16 +829,17 @@ class UnionHeader:
 
 
 def split_union_header(
-    line: Line, counts: list[int], union: int, prefix: str, keyed: bool
+    line: Line, counts: list[int], union: int, prefix: str, skip: int = 0
 ) -> UnionHeader | Problem:
     """Split a header line over the columns; the union column takes what is left.
 
     The union column's first label starts with ``.cfg.type`` or ``.cfg``, which sits
     above the designator, followed by the label of the first item. Returns why not,
-    if the line does not fit.
+    if the line does not fit. ``skip`` leaves out labels at the start, to find a label
+    for the ``[KEY]`` column.
     """
     header = line.header or []
-    before = keyed + sum(counts[:union])
+    before = skip + sum(counts[:union])
     count = len(header) - before - sum(counts[union + 1 :])
     if count < 1:
         reason = f"the header has {plural(len(header), 'label')}, too few for the columns"
@@ -856,11 +859,11 @@ def split_union_header(
         reason = f'label {before + 1} has no label for the first item after "{word}"'
         return Problem(reason, line.number, start, length, f'add the first item\'s label after "{word}"')
     sizes = [count if k == union else size for k, size in enumerate(counts)]
-    labels = iter(header[keyed:])
+    labels = iter(header[skip:])
     columns = [[next(labels) for _ in range(size)] for size in sizes]
     columns[union] = []
     items = [first, *header[before + 1 : before + count]]
-    return UnionHeader(header[0] if keyed else None, columns, word, items, line.number, line.text)
+    return UnionHeader(columns, word, items, line.number, line.text)
 
 
 def split_union_headers(
@@ -868,28 +871,25 @@ def split_union_headers(
 ) -> list[UnionHeader]:
     """Split every header line; all must agree on the labels outside the union column.
 
-    Designated tables are read without and with a key label; if neither fits, the
-    reason comes from the reading that got further.
+    In designated tables, a line that fits only without its first label labels the
+    ``[KEY]`` column, which takes none (D39).
     """
-    failures: list[tuple[int, Problem]] = []  # header lines that fit, the problem
-    for keyed in (False, True) if designated else (False,):
-        parts: list[UnionHeader] = []
-        for line in headers:
-            part = split_union_header(line, counts, union, prefix, keyed)
-            if isinstance(part, Problem):
-                failures.append((len(parts), part))
-                break
-            if parts and outer_key(part) != outer_key(parts[0]):
-                reason = (
-                    "this header line labels the other columns differently from the first one "
-                    f"(line {parts[0].line})"
-                )
-                failures.append((len(parts), Problem(reason, line.number, comment_column(line.text))))
-                break
-            parts.append(part)
-        else:
-            return parts
-    raise NotConformant.of([max(failures, key=lambda failure: failure[0])[1]])
+    parts: list[UnionHeader] = []
+    for line in headers:
+        part = split_union_header(line, counts, union, prefix)
+        if isinstance(part, Problem):
+            keyed = split_union_header(line, counts, union, prefix, skip=1)
+            if designated and isinstance(keyed, UnionHeader):
+                part = key_label_problem(line)
+            raise NotConformant.of([part])
+        if parts and outer_key(part) != outer_key(parts[0]):
+            reason = (
+                "this header line labels the other columns differently from the first one "
+                f"(line {parts[0].line})"
+            )
+            raise NotConformant(reason, line.number, comment_column(line.text))
+        parts.append(part)
+    return parts
 
 
 def label_key(labels: list[str]) -> tuple[str, ...]:
@@ -899,7 +899,7 @@ def label_key(labels: list[str]) -> tuple[str, ...]:
 
 def outer_key(header: UnionHeader) -> tuple[tuple[str, ...], ...]:
     """The labels of a header line outside the union column, as they are compared."""
-    return (label_key([header.key_label or ""]), *map(label_key, header.labels))
+    return tuple(map(label_key, header.labels))
 
 
 def group_union(
@@ -1029,7 +1029,7 @@ def parse_union_table(lines: list[Line]) -> Table:
     designated = parsed[0].designator is not None
     parts = split_union_headers(headers, counts, union, prefix, designated)
     grouped = group_union(parts, typed, parsed, prefix, union)
-    return Table(parts[0].labels, parts[0].key_label, parsed, per_item=True, union=grouped)
+    return Table(parts[0].labels, parsed, per_item=True, union=grouped)
 
 
 def union_look_problem(rows: list[Row], column: int, headers: list[list[str]]) -> NoUnionColumn | None:
@@ -1258,8 +1258,6 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
     eq_col = base
     if table.designated:
         lead = max(len(row.designator or "") for row in table.rows)
-        if table.key_label is not None:
-            lead = max(lead, len("// ") + len(table.key_label))
         eq_col = stop_after(base + lead, tab_width)
         first_col = tab_stop(eq_col + len(DESIGNATED_LEAD), tab_width)
     else:
@@ -1299,8 +1297,6 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
         return line
 
     header_lead = indent + "//"
-    if table.key_label is not None:
-        header_lead = pad(header_lead + " " + table.key_label, eq_col) + ","
     bodies = []
     for r, row in enumerate(table.rows):
         lead = pad(indent + row.designator, eq_col) + "= {" if row.designator else indent + "{"

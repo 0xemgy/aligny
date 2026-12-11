@@ -346,12 +346,23 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual(format_source(source), expected)
 
-    def test_key_label_wins_when_the_label_count_is_ambiguous(self) -> None:
-        # Three labels fit "key + one per column" and "one per item": the former wins.
-        # "// k" ends on stop 4, so "=" (and the key label's comma) skip to stop 8.
+    def test_designated_rows_take_no_key_label(self) -> None:
+        # The [KEY] column takes no label (D39), so three labels for two columns are one
+        # per item: "k" above 1 (column 8), "a" above 2 (16), "list" above 3 (22).
         source = "// clang-format off\n// k, a, list\n[K] = { 1, { 2, 3 } },\n// clang-format on\n"
-        expected = "// clang-format off\n// k    ,   a   , list\n[K]     = { 1   , { 2, 3 }  },\n// clang-format on\n"
+        expected = (
+            "// clang-format off\n//      k   ,   a   , list\n"
+            "[K] = { 1   , { 2   , 3     }   },\n// clang-format on\n"
+        )
         self.assertEqual(format_source(source), expected)
+
+    def test_a_label_for_the_key_is_reported(self) -> None:
+        source = "// clang-format off\n// key, a, b\n[K] = { 1, 2 },\n// clang-format on\n"
+        self.assertEqual(format_source(source), source)
+        problem = align_regions(source)[2][0].problems[0]
+        self.assertEqual(problem.reason, 'label 1 ("key") labels the [KEY] column, which takes no label')
+        self.assertEqual((problem.line, problem.column, problem.span), (2, 3, 3))
+        self.assertEqual(problem.hint, 'remove "key" and its comma')
 
     def test_designated_cells_keep_their_designator(self) -> None:
         source = "// clang-format off\n// a, list\n{ .a=1, .list ={2,3} },\n// clang-format on\n"

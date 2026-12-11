@@ -128,11 +128,19 @@ nonconformant.c:251:10: error: table left unchanged: this row's nested structs d
 nonconformant.c:257:11: error: table left unchanged: value 2 is not supported: only one designated member per pair of braces, and no designators deeper inside
   257 | { "door", .cfg = { .in = { 1, 2 }, 3 } },
       |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:263:1: error: table left unchanged: a second "clang-format off" before "clang-format on"
-  263 | // clang-format off
+nonconformant.c:263:8: error: table left unchanged: label 1 ("key") labels the [KEY] column, which takes no label
+  263 |     // key, name, value
+      |        ^~~
+nonconformant.c:263:8: note: remove "key" and its comma
+nonconformant.c:272:8: error: table left unchanged: label 1 ("key") labels the [KEY] column, which takes no label
+  272 |     // key, .cfg pin, .get.digital
+      |        ^~~
+nonconformant.c:272:8: note: remove "key" and its comma
+nonconformant.c:280:1: error: table left unchanged: a second "clang-format off" before "clang-format on"
+  280 | // clang-format off
       | ^
-nonconformant.c:263:1: note: add "// clang-format on" before this line, or remove it
-nonconformant.c:269:1: error: table left unchanged: no "clang-format on" after this "clang-format off"
-  269 | // clang-format off
+nonconformant.c:280:1: note: add "// clang-format on" before this line, or remove it
+nonconformant.c:286:1: error: table left unchanged: no "clang-format on" after this "clang-format off"
+  286 | // clang-format off
       | ^
-nonconformant.c:269:1: note: add "// clang-format on" after the table
+nonconformant.c:286:1: note: add "// clang-format on" after the table
