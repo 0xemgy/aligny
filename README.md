@@ -112,8 +112,7 @@ Formatting [3/3] src/c.h ... SKIPPED (0 tables found)
 When formatting, `OK` also says how many tables were changed, e.g.
 `OK (3 tables found, 1 aligned)`. A table that aligny leaves unchanged is an error, with
 the reason, at the line and column it is about, the line with the place marked, and the
-fix as a note where it is clear. A dry run always reports it; formatting, like
-clang-format, silently leaves it alone unless you pass `--verbose`:
+fix as a note where it is clear. Dry runs and formatting both report it:
 
 ```text
 src/a.c:42:5: error: table left unchanged: this row has 1 value, the first row (line 41) has 2
