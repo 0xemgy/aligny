@@ -132,9 +132,14 @@ repeated headers come out like the first.
   `--clang-format`.
 - `--verbose` (`-v`, counted: `-vv` is level 2, D32) prints `Formatting [n/N] FILE ...
   STATUS` with `OK (x tables found, y aligned)`, `SKIPPED (0 tables found)` or
-  `ERROR (...)`; no aligned count in dry runs. It also reports every table left
-  unchanged (D17: only with `--verbose`, also in dry runs; never without it, so the
-  on-save run stays quiet, D23). The levels follow gcc, because editors group by them:
+  `ERROR (...)`; no aligned count in dry runs.
+- Tables left unchanged are errors (D36, D37, replacing D17/D23/D31): a dry run is a
+  check, so it always reports them and exits with 1; formatting reports them only with
+  `--verbose` and exits with 0 either way. Like clang-format, formatting without
+  `--verbose` silently leaves what it cannot format, and the editor's formatter (Custom
+  Local Formatters) keeps the output: on a non-zero exit it shows a popup and drops the
+  whole result, clang-format's part included; stderr with exit 0 only goes to its
+  output channel. The levels follow gcc, because editors group by them:
   CMake Tools' gcc parser (VS Code) attaches every `note:` to the diagnostic before it,
   makes `warning:`/`error:` problems of their own, `info:`/`remark:` Information, and
   drops other words (the old `hint:`). So nothing standalone may be a `note:`.
@@ -144,7 +149,7 @@ repeated headers come out like the first.
     column with `...`), then `FILE:LINE:COL: note: HINT` where the fix is mechanical
     (D20, D29). Problems without a column (blank lines) have no `:COL` and no excerpt.
     Reasons that compare with another line name it: `the first row (line 35)`.
-    Any such error makes the run exit with 1 (D31; the status line then says `ERROR`).
+    In a dry run, any such error makes the status line say `ERROR`.
   - Row-level problems (a line that is neither row nor header, value count, mixed
     `[KEY] =`, unsupported or differently shaped cells, union member problems) are
     collected for every row; at most 5 per table are shown, then the note `N more
@@ -165,10 +170,9 @@ repeated headers come out like the first.
   over the plain reading's only if the union reading found a union column, or a header
   label names a column's union (`.cfg.type x`).
 - All diagnostics and status lines go to stderr; stdout carries only `--stdin` output.
-- Exit codes: 0 success, 1 unaligned tables in a dry run or, with `--verbose`, tables
-  left unchanged (D31), 2 usage, file or clang-format errors (2 wins over 1; other files
-  are still processed). Without `--verbose` a table left unchanged never changes the exit
-  code: the editor's formatter would drop the output on a non-zero exit.
+- Exit codes: 0 success, 1 unaligned tables or tables left unchanged in a dry run (D36),
+  2 usage, file or clang-format errors (2 wins over 1; other files are still processed).
+  Formatting never exits with 1.
 - `--clang-format EXE` is resolved relative to the working directory, bare names also on
   PATH; on Windows it must have a PATHEXT suffix. clang-format reads stdin and gets
   `--assume-filename=NAME`: the FILE's path as given, or with `--stdin` the

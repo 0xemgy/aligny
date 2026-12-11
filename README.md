@@ -99,7 +99,8 @@ status 2); the other files are still formatted.
 
 `--dry-run` changes nothing. For each unaligned table it prints a GCC-style
 `FILE:LINE:COLUMN: error: table should be aligned`, pointing at the table's header
-comment. `--verbose` (`-v`) adds one line per file:
+comment, and for each table aligny would leave unchanged the errors shown below.
+`--verbose` (`-v`) adds one line per file:
 
 ```text
 Formatting [1/3] src/a.c ... ERROR (2 tables found)
@@ -109,9 +110,10 @@ Formatting [3/3] src/c.h ... SKIPPED (0 tables found)
 ```
 
 When formatting, `OK` also says how many tables were changed, e.g.
-`OK (3 tables found, 1 aligned)`. With `--verbose`, every table that aligny leaves
-unchanged is an error, with the reason, at the line and column it is about, the line
-with the place marked, and the fix as a note where it is clear:
+`OK (3 tables found, 1 aligned)`. A table that aligny leaves unchanged is an error, with
+the reason, at the line and column it is about, the line with the place marked, and the
+fix as a note where it is clear. A dry run always reports it; formatting, like
+clang-format, silently leaves it alone unless you pass `--verbose`:
 
 ```text
 src/a.c:42:5: error: table left unchanged: this row has 1 value, the first row (line 41) has 2
@@ -123,8 +125,7 @@ src/a.c:57:8: error: table left unchanged: the row does not end with "},"
 src/a.c:57:8: note: add "," after "}"
 ```
 
-Every row with a problem gets an error, up to five per table, and the run exits with 1.
-The levels follow GCC, so editors that read GCC output (such as CMake Tools in VS Code)
+Every row with a problem gets an error, up to five per table. The levels follow GCC, so editors that read GCC output (such as CMake Tools in VS Code)
 show each error as a problem of its own, with its note attached. A region that does not
 look like a table at all (no line starts like a row, with `{` or `[KEY]`, and
 `[KEY] = 5,` is a plain array, not a table) is fine: `-vv` notes it as
@@ -133,9 +134,9 @@ look like a table at all (no line starts like a row, with `{` or `[KEY]`, and
 All of this goes to stderr, so with `--stdin` stdout holds only the formatted source.
 `--tab-width N` sets the tab stops (default 4).
 
-Exit status: `0` success, `1` the dry run found unaligned tables or `--verbose` found
-tables left unchanged, `2` usage, file or clang-format errors. Without `--verbose`, a
-table left unchanged does not change the exit status, so formatting on save keeps working.
+Exit status: `0` success, `1` the dry run found unaligned tables or tables it would
+leave unchanged, `2` usage, file or clang-format errors. Formatting exits with 0 even when
+it leaves a table unchanged, so an editor still takes the formatted file.
 
 `--clang-format` is resolved relative to the working directory (and on `PATH` for a
 bare name). aligny passes each FILE's name to clang-format (`--assume-filename`), so

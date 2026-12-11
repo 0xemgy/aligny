@@ -553,7 +553,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
 
     def test_dry_run_is_quiet_when_everything_is_aligned(self) -> None:
         self.assertEqual(
-            self.run_main("-n", str(self.second), str(self.plain), str(NONCONFORMANT)), (0, "", "")
+            self.run_main("-n", str(self.second), str(self.plain), str(CONFORMANT_EXPECTED)), (0, "", "")
         )
 
     def test_verbose_dry_run_prints_status_per_file(self) -> None:
@@ -645,21 +645,26 @@ class DryRunAndVerboseTests(unittest.TestCase):
     def test_without_verbose_formatting_prints_nothing(self) -> None:
         self.assertEqual(self.run_main(str(self.first), str(self.second)), (0, "", ""))
 
-    def test_verbose_reports_a_table_left_unchanged_as_an_error(self) -> None:
+    def test_a_table_left_unchanged_is_an_error(self) -> None:
+        # D36, D37: a dry run always reports it and exits with 1; formatting only with
+        # --verbose, and exits with 0
         self.plain.write_bytes(b"int x;\n// clang-format off\n// a, b, c\n{ 1, 2 },\n// clang-format on\n")
-        for args in (["--verbose"], ["-v", "-n"], ["-vv"]):
+        errors = (
+            f"{self.plain}:3:1: error: table left unchanged: the header has 3 labels, the rows need 2\n"
+            "    3 | // a, b, c\n"
+            "      | ^\n"
+            f"{self.plain}:3:1: note: labels: a, b, c; values of the first row (line 4): 1, 2\n"
+        )
+        status = f"Formatting [1/1] {self.plain} ... "
+        cases = {
+            (): (0, ""),
+            ("-n",): (1, errors),
+            ("-v",): (0, status + "SKIPPED (0 tables found)\n" + errors),
+            ("-vv", "-n"): (1, status + "ERROR (0 tables found)\n" + errors),
+        }
+        for args, (code, err) in cases.items():
             with self.subTest(args=args):
-                status, out, err = self.run_main(*args, str(self.plain))
-                self.assertEqual((status, out), (1, ""))
-                self.assertEqual(
-                    err,
-                    f"Formatting [1/1] {self.plain} ... ERROR (0 tables found)\n"
-                    f"{self.plain}:3:1: error: table left unchanged: the header has 3 labels, the rows need 2\n"
-                    "    3 | // a, b, c\n"
-                    "      | ^\n"
-                    f"{self.plain}:3:1: note: labels: a, b, c; values of the first row (line 4): 1, 2\n",
-                )
-        self.assertEqual(self.run_main(str(self.plain)), (0, "", ""))
+                self.assertEqual(self.run_main(*args, str(self.plain)), (code, "", err))
 
     def test_regions_without_a_table_are_noted_only_with_vv(self) -> None:
         self.plain.write_bytes(b"// clang-format off\n#define A 1\n// clang-format on\n")
@@ -670,17 +675,25 @@ class DryRunAndVerboseTests(unittest.TestCase):
             (0, "", skipped + f"{self.plain}:1: info: no table in this region\n"),
         )
 
-    def test_one_table_left_unchanged_makes_a_verbose_run_exit_with_1(self) -> None:
+    def test_one_table_left_unchanged_makes_a_dry_run_exit_with_1(self) -> None:
         self.plain.write_bytes(b"// clang-format off\n{ 1 },\n// clang-format on\n")
-        status, _, err = self.run_main("-v", str(self.second), str(self.plain))
+        status, _, err = self.run_main("-n", "-v", str(self.second), str(self.plain))
         self.assertEqual(status, 1)
-        self.assertEqual(
-            err.splitlines()[0], f"Formatting [1/2] {self.second} ... OK (1 table found, 0 aligned)"
-        )
+        self.assertEqual(err.splitlines()[0], f"Formatting [1/2] {self.second} ... OK (1 table found)")
         self.assertEqual(err.splitlines()[1], f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)")
+        self.assertEqual(self.run_main(str(self.second), str(self.plain))[0], 0)
 
-    def test_dry_run_without_verbose_prints_no_notes(self) -> None:
-        self.assertEqual(self.run_main("-n", str(NONCONFORMANT)), (0, "", ""))
+    def test_formatting_on_stdin_keeps_its_output_despite_errors(self) -> None:
+        # the editor drops the output on a non-zero exit (D36)
+        source = "int x;\n// clang-format off\n// a\n{ 1, 2 },\n// clang-format on\n" + TABLE
+        for verbose in ([], ["-v"]):
+            with self.subTest(verbose=verbose):
+                command = [sys.executable, str(SCRIPT), "--stdin", *verbose]
+                result = subprocess.run(command, input=source.encode(), capture_output=True)
+                self.assertEqual(result.returncode, 0)
+                self.assertTrue(result.stdout.decode().endswith(ALIGNED_TABLE))
+                errors = "<stdin>:3:1: error: table left unchanged:" in result.stderr.decode()
+                self.assertEqual(errors, bool(verbose))
 
     def test_tab_width_option(self) -> None:
         status, _, _ = self.run_main("--tab-width", "8", str(self.second))

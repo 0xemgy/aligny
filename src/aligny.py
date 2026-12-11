@@ -51,7 +51,7 @@ DEFAULT_TAB_WIDTH = 4
 ENCODING = "utf-8"
 
 EXIT_OK = 0
-EXIT_UNALIGNED = 1  # --dry-run found unaligned tables, or --verbose tables left unchanged
+EXIT_UNALIGNED = 1  # --dry-run found unaligned tables or tables left unchanged
 EXIT_ERROR = 2  # usage, file or clang-format errors
 GLOB_CHARS = frozenset("*?[")
 
@@ -1567,9 +1567,11 @@ def process_stdin(filename: str | None, clang_format: str | None, tab_width: int
 def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callable[[], Result]) -> int:
     """Run one input, print its progress line and its errors to stderr; return the exit code.
 
+    A table left unchanged is an error with the reason (D36, D37): a dry run always
+    reports it and exits with 1; formatting reports it only with --verbose and exits
+    with 0, so an editor still takes the formatted text.
     ``progress`` is the ``Formatting [n/N] FILE`` prefix, printed with --verbose
-    (``verbosity`` 1), which also reports every table left unchanged as an error with
-    the reason and exits with 1 then; ``-vv`` (2) also notes regions without a table.
+    (``verbosity`` 1); ``-vv`` (2) also notes regions without a table.
     """
     try:
         result = step()
@@ -1579,14 +1581,15 @@ def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callab
         error(exc)
         return EXIT_ERROR
     code, tables = result.code, result.tables
+    unchanged = [region for region in result.skipped if region.problems]
+    if dry_run and unchanged:
+        code = EXIT_UNALIGNED
     if verbosity:
-        unchanged = [region for region in result.skipped if region.problems]
-        if unchanged:
-            code = EXIT_UNALIGNED
         print(f"{progress} ... {status_text(code, tables, dry_run)}", file=sys.stderr)
-        for region in result.skipped if verbosity > 1 else unchanged:
-            for line in describe_skipped(name, region):
-                print(line, file=sys.stderr)
+    shown = result.skipped if verbosity > 1 else unchanged if verbosity or dry_run else []
+    for region in shown:
+        for line in describe_skipped(name, region):
+            print(line, file=sys.stderr)
     if result.code == EXIT_UNALIGNED:
         for table in tables:
             if table.changed:
@@ -1698,8 +1701,11 @@ def build_parser() -> argparse.ArgumentParser:
             "write standard output."
         ),
         epilog=(
-            "exit status: 0 success, 1 --dry-run found unaligned tables or --verbose found "
-            "tables left unchanged, 2 usage, file or clang-format error"
+            "--dry-run, and formatting with --verbose, report every table left unchanged as "
+            '"FILE:LINE:COL: error: table left unchanged: REASON" with the line and a hint '
+            "(up to 5 per table). "
+            "exit status: 0 success, 1 --dry-run found unaligned tables or tables left "
+            "unchanged, 2 usage, file or clang-format error"
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s version {__version__}")
@@ -1729,7 +1735,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="change nothing; report each unaligned table as an error at its header "
-        "line and exit with 1 if there is any",
+        "line and exit with 1 if there is any, or any table left unchanged",
     )
     parser.add_argument(
         "-v",
@@ -1738,9 +1744,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help='print "Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
         '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
-        '"SKIPPED (0 tables found)" or "ERROR", and for each table left unchanged '
-        '"FILE:LINE:COL: error: table left unchanged: REASON" with the line and a hint '
-        "(up to 5 per table), then exit with 1; give it twice (-vv) to also note "
+        '"SKIPPED (0 tables found)" or "ERROR"; give it twice (-vv) to also note '
         '"FILE:LINE: info: no table in this region"',
     )
     parser.add_argument(
