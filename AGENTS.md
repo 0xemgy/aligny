@@ -32,10 +32,21 @@ The header has one label per column, or one label per item of every nested-list 
 (it was there first). Blank (or whitespace-only) lines are allowed between two rows only
 (union tables: also around repeated headers, see below); they are kept, emptied to their
 line ending, and the rows around them form one table.
-Blank lines after `off`, between header and first row or before `on`, `/* */` after a
-row, multi-line rows, `{}`, `{ 1, }`, declarations inside the region, nested `off`
-markers and an `off` without `on` make the region (or the rest of the file)
-non-conformant.
+Multi-line rows, `{}`, `{ 1, , 2 }`, `,,` in a header, code after a row, declarations
+inside the region, nested `off` markers and an `off` without `on` make the region (or
+the rest of the file) non-conformant.
+
+Mechanical fixes (D34): what has exactly one fix is accepted and written correctly, so
+formatting fixes it: blank lines before the first row (after `off`, between header and
+first row, between the header lines at the top) and after the last row are removed; a
+missing `,` after a row's `}` is added (only when nothing or a comment follows); an
+extra `,` before a row's `}` (`{ 1, 2, }`) and at the end of a header (`// a, b,`) is
+removed; a `/* c */` after a row becomes `// c`, but not Doxygen's `/** */` or `/*! */`
+(their `//` form is a choice) nor two comments. A table is only formatted if all its
+problems have such a fix; otherwise nothing in it changes. The parser records each fix
+(`Problem`s in `Row.fixes`, `Line.fixes`, `Table.fixes`, `TableInfo.fixes`); a dry run
+reports such a table as `error: table should be aligned`, with one `note: formatting
+...` per fix under it (D35). Fixes in nested lists (`{ 1, { 2, 3, } }`) are not made.
 
 Cells may be plain values, nested lists `{ a, b }` (same item count in every row of the
 column, items aligned) or nested designators `{ .member = value }` (every row of the
@@ -146,8 +157,9 @@ repeated headers come out like the first.
   - A region that looks like a table gets, per problem, `FILE:LINE:COL: error: table
     left unchanged: REASON` (D28), then the line with a clang-style `^~~~` marker (D19;
     columns count tabs like the editor, lines over 100 characters are cut around the
-    column with `...`), then `FILE:LINE:COL: note: HINT` where the fix is mechanical
-    (D20, D29). Problems without a column (blank lines) have no `:COL` and no excerpt.
+    column with `...`), then `FILE:LINE:COL: note: HINT` where a fix can be suggested
+    (D20, D29; fixes without a choice are made instead, D34). Problems without a column
+    (a table without rows) have no `:COL` and no excerpt.
     Reasons that compare with another line name it: `the first row (line 35)`.
     In a dry run, any such error makes the status line say `ERROR`.
   - Row-level problems (a line that is neither row nor header, value count, mixed

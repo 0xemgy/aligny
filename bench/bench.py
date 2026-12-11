@@ -200,14 +200,19 @@ def row(cells: list[str]) -> str:
     return "".join(f"{cell:>16}" if k else f"{cell:16}" for k, cell in enumerate(cells))
 
 
+def outcome(text: str, tables: list) -> tuple:
+    """What two versions must agree on: the text and where the tables are."""
+    return text, tuple((table.line, table.column, table.changed) for table in tables)
+
+
 def in_process(versions: dict[str, Path], inputs: dict[str, Path], reps: int) -> None:
     modules = {label: load(path, f"aligny_{label}") for label, path in versions.items()}
     print(f"alignment only, in-process (median ms of {reps})")
     print(row(["input", *modules, "tables"]))
     for name, path in inputs.items():
         text = path.read_bytes().decode()
-        # repr: the TableInfo classes of two modules never compare equal
-        results = [repr(module.align_tables(text)) for module in modules.values()]
+        # the TableInfo classes of two modules never compare equal, and may differ in fields
+        results = [outcome(*module.align_tables(text)) for module in modules.values()]
         if len(set(results)) > 1:
             sys.exit(f"the versions give different output for {name}")
         times = [f"{median_ms(lambda m=m, t=text: m.align_tables(t), reps):.1f}" for m in modules.values()]

@@ -236,3 +236,34 @@ static const pair_cfg_t pairs[] = {
     {   "a"     , .cfg.pair = { .in = { get_a   , HIGH  }   , OP_AND    }   },
     // clang-format on
 };
+
+/* 13. Mechanical fixes (D34): blank lines before the first row and before "on" are
+ *     removed. */
+static const pin_t pins_a[] = {
+    // clang-format off
+    //  name    , pin
+    {   "a"     , 1     },
+    {   "bb"    , 22    },
+    // clang-format on
+};
+
+/* 13a. A missing "," after "}" is added, an extra "," before "}" or at the end of the
+ *      header is removed, and a block comment after a row becomes a line comment. */
+static const pin_t pins_b[] = {
+    // clang-format off
+    //  name    , pin
+    {   "a"     , 1     },  // first
+    {   "bb"    , 22    },  // second
+    {   "ccc"   , 333   },
+    // clang-format on
+};
+
+/* 13b. A union column: a blank line between the header lines at the top is removed. */
+static const io_cfg_t fixed_ios[] = {
+    // clang-format off
+    //  name    , .cfg.digital      pin         , prio
+    //  name    , .cfg.analog       channel     , prio
+    {   "door"  , .cfg.digital  = { 3       }   , 1     },
+    {   "temp"  , .cfg.analog   = { 0       }   , 2     },
+    // clang-format on
+};

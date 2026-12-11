@@ -175,11 +175,13 @@ class Row:
     comment: str = ""  # trailing "// ..." comment, or ""
     line: int = 0  # 1-based line in the file, for messages
     text: str = ""  # the line without its line ending, to locate problems in it
+    fixes: list[Problem] = field(default_factory=list)  # what the layout corrects (D34)
 
 
 @dataclass
 class Problem:
-    """Something that keeps a region from being a conformant table, for messages."""
+    """Something that keeps a region from being a conformant table, for messages; or,
+    as a fix, something the layout corrects (D34), noted in dry runs (D35)."""
 
     reason: str
     line: int = 0  # 1-based line in the file
@@ -234,6 +236,7 @@ class TableInfo:
     line: int  # 1-based line of the header comment
     column: int  # 1-based column of the header's "//", tabs counted to the next stop
     changed: bool
+    fixes: list[Problem] = field(default_factory=list)  # corrected on the way (D34)
 
 
 @dataclass
@@ -258,6 +261,7 @@ class Table:
     rows: list[Row]
     per_item: bool = False  # the header labels every nested-list item
     union: UnionColumn | None = None  # only tables with a union column have several headers
+    fixes: list[Problem] = field(default_factory=list)  # what the layout corrects (D34)
 
     @property
     def header_count(self) -> int:
@@ -427,19 +431,34 @@ def parse_row(content: str) -> Row | Problem:
             hint="join the row onto one line, or close what it leaves open (a bracket, string or comment)",
         )
     end, values = split
-    tail = rest[end + 1 :].strip()
-    comment = tail[1:].strip()
-    if not tail.startswith(","):
-        hint = 'add "," after "}"' if not tail or tail.startswith(LINE_COMMENT) else ""
-        return Problem('the row does not end with "},"', column=column_of(content, rest) + end, hint=hint)
+    fixes: list[Problem] = []
+    brace = column_of(content, rest) + end
+    comment = rest[end + 1 :].strip()
+    if comment.startswith(","):
+        comment = comment[1:].strip()
+    elif not comment or comment.startswith(LINE_COMMENT) or as_line_comment(comment):
+        fixes.append(Problem('formatting adds "," after "}"', column=brace))
+    else:
+        return Problem('the row does not end with "},"', column=brace)
     if comment and not comment.startswith(LINE_COMMENT):
-        return Problem(
-            'only a "// ..." comment may follow a row',
-            column=column_of(content, comment),
-            span=len(comment),
-            hint='write it as a "// ..." comment' if comment.startswith("/*") else "",
+        line_comment = as_line_comment(comment)
+        column = column_of(content, comment)
+        if line_comment is None:
+            return Problem(
+                'only a "// ..." comment may follow a row',
+                column=column,
+                span=len(comment),
+                hint='write it as a "// ..." comment' if comment.startswith("/*") else "",
+            )
+        fixes.append(Problem(f'formatting writes the comment as "{shorten(line_comment)}"', column=column))
+        comment = line_comment
+    if len(values) > 1 and values[-1] == "" and "" not in values[:-1]:  # "{ 1, 2, }"
+        comma = len(rest[:end].rstrip()) - 1
+        fixes.append(
+            Problem('formatting removes the "," before "}"', column=column_of(content, rest) + comma)
         )
-    if "" in values:  # also rejects "{}" and "{ 1, 2, }"
+        values = values[:-1]
+    if "" in values:  # also rejects "{}" and "{ 1, , 2 }"
         k = values.index("")
         start = part_starts(rest, values)[k]
         if k:  # mark the "," before the empty value
@@ -449,7 +468,18 @@ def parse_row(content: str) -> Row | Problem:
             column=column_of(content, rest) + start,
             hint='remove the extra ","' if len(values) > 1 else "",
         )
-    return Row(designator, values, comment, text=content)
+    return Row(designator, values, comment, text=content, fixes=fixes)
+
+
+def as_line_comment(text: str) -> str | None:
+    """``/* c */`` written as ``// c`` (D34); None for anything else, also for Doxygen's
+    ``/** c */`` and ``/*! c */``, whose ``//`` form (``///``, ``//!``) is a choice."""
+    if not text.startswith("/*") or not text.endswith("*/") or len(text) < 5:
+        return None
+    inner = text[2:-2]
+    if inner[0] in "*!" or "*/" in inner:
+        return None
+    return f"{LINE_COMMENT} {inner.strip()}".rstrip()
 
 
 def parse_header(content: str) -> list[str] | None:
@@ -589,6 +619,7 @@ class Line:
     number: int  # 1-based line in the file
     text: str  # the line without its line ending
     problem: Problem | None = None  # why it is neither
+    fixes: list[Problem] = field(default_factory=list)  # what the layout corrects (D34)
 
 
 def parse_line(line: str, number: int) -> Line:
@@ -596,17 +627,26 @@ def parse_line(line: str, number: int) -> Line:
     row = parse_row(content)
     if isinstance(row, Row):
         row.line = number
-        return Line(row, None, number, content)
+        for fix in row.fixes:
+            fix.line = number
+        return Line(row, None, number, content, fixes=row.fixes)
     header = parse_header(content)
+    fixes = []
     if header is None and HEADER_RE.match(content):
-        start = next(start for (start, length) in label_spans(content) if not length)
-        row = Problem(
-            'a header comment with an empty label (",," or a "," at the end)',
-            column=start,
-            hint='remove the extra "," or add the missing label',
-        )
+        labels = [label.strip() for label in HEADER_RE.match(content)[1].split(",")]
+        if len(labels) > 1 and labels[-1] == "" and "" not in labels[:-1]:  # "// a, b,"
+            header = labels[:-1]
+            column = content.rstrip().rfind(",")
+            fixes.append(Problem('formatting removes the "," at the end of the header', number, column))
+        else:
+            start = next(start for (start, length) in label_spans(content) if not length)
+            row = Problem(
+                'a header comment with an empty label (",," or a "," at the end)',
+                column=start,
+                hint='remove the extra "," or add the missing label',
+            )
     row.line = number
-    return Line(None, header, number, content, row)
+    return Line(None, header, number, content, row, fixes)
 
 
 def parse_table(lines: list[str], numbers: list[int]) -> Table:
@@ -622,12 +662,14 @@ def parse_table(lines: list[str], numbers: list[int]) -> Table:
     if problems:
         raise NotConformant.of([problem for problem in problems if problem is not None])
     try:
-        return parse_plain_table(parsed)
+        table = parse_plain_table(parsed)
     except NotConformant as plain:
         try:
-            return parse_union_table(parsed)
+            table = parse_union_table(parsed)
         except NoUnionColumn as union:
             raise (union if union.reason else plain) from None
+    table.fixes = [fix for line in parsed for fix in line.fixes]
+    return table
 
 
 def check_rows(rows: list[Row]) -> None:
@@ -925,7 +967,7 @@ def typed_column(rows: list[Row], column: int) -> list[TypedCell] | None:
     return typed
 
 
-def parse_union_table(lines: list[Line]) -> Table | None:
+def parse_union_table(lines: list[Line]) -> Table:
     """Parse a table with a union column: header lines (the first line is one) and rows.
 
     Exactly one column holds ``.cfg.type = { ... }`` in every row, with the same
@@ -1281,34 +1323,37 @@ def is_blank(line: str) -> bool:
     return not split_eol(line)[0].strip()
 
 
-def format_region(lines: list[str], base: int, tab_width: int, number: int) -> list[str]:
+def format_region(
+    lines: list[str], base: int, tab_width: int, number: int
+) -> tuple[list[str], list[Problem]]:
     """Align the table between two markers; raise NotConformant if it is not a
     conformant table. ``number`` is the 1-based line of ``lines[0]`` in the file.
+    Also return what the layout corrected (D34), in line order.
 
     Blank lines are allowed after the first row, also around header lines that
-    repeat between rows, but not in the header lines at the top or after the last
-    line; they are kept, emptied.
+    repeat between rows; they are kept, emptied. Blank lines in the header lines at
+    the top and after the last row are removed.
     """
     if not lines:
         raise NotConformant("the region is empty", number - 1)
     kinds = ["blank" if is_blank(line) else "header" if is_header(line) else "row" for line in lines]
-    if kinds[-1] == "blank":
-        raise NotConformant(
-            'a blank line before "clang-format on"', number + len(kinds) - 1, hint="remove this blank line"
-        )
     first_row = kinds.index("row") if "row" in kinds else len(kinds)
-    if "blank" in kinds[:first_row]:
-        raise NotConformant(
-            "a blank line before the first row", number + kinds.index("blank"), hint="remove this blank line"
-        )
+    last = max((k for k, kind in enumerate(kinds) if kind != "blank"), default=-1)
+    removed = [k for k, kind in enumerate(kinds) if kind == "blank" and not first_row < k < last]
     kept = [k for k, kind in enumerate(kinds) if kind != "blank"]
+    if not kept:
+        raise NotConformant("the region is empty", number - 1)
     table = parse_table([lines[k] for k in kept], [number + k for k in kept])
     headers, rows = layout_table(table, base, tab_width)
     formatted = {"header": iter(headers), "row": iter(rows)}
-    return [
+    where = {k: 'before "clang-format on"' if k > last else "before the first row" for k in removed}
+    fixes = [Problem(f"formatting removes this blank line {where[k]}", number + k) for k in removed]
+    out = [
         ("" if kind == "blank" else next(formatted[kind])) + split_eol(line)[1]
-        for line, kind in zip(lines, kinds, strict=True)
+        for k, (line, kind) in enumerate(zip(lines, kinds, strict=True))
+        if k not in where
     ]
+    return out, sorted([*fixes, *table.fixes], key=lambda fix: (fix.line, fix.column or 0))
 
 
 def is_header(line: str) -> bool:
@@ -1364,17 +1409,19 @@ def align_regions(
                     comment_column(region[nested]),
                     hint='add "// clang-format on" before this line, or remove it',
                 )
-            aligned = format_region(region, len(off[1].expandtabs(tab_width)), tab_width, i + 2)
+            aligned, fixes = format_region(region, len(off[1].expandtabs(tab_width)), tab_width, i + 2)
         except NotConformant as exc:
             if nested is None and not holds_table(region):
                 skipped.append(Skipped(i + 1, "no table in this region"))
             else:
                 skipped.append(skipped_region(exc.problems, lines, tab_width))
         else:
-            header = split_eol(region[0])[0]
+            first = next(k for k, line in enumerate(region) if not is_blank(line))  # the header
+            header = split_eol(region[first])[0]
             indent = header[: len(header) - len(header.lstrip())]
             column = len(indent.expandtabs(tab_width)) + 1
-            tables.append(TableInfo(i + 2, column, aligned != region))
+            locate(fixes, lines, tab_width)
+            tables.append(TableInfo(i + 2 + first, column, aligned != region, fixes))
             region = aligned
         out += [lines[i], *region, lines[end]]
         i = end + 1
@@ -1401,16 +1448,21 @@ def starts_like_row(text: str) -> bool:
 
 
 def skipped_region(problems: list[Problem], lines: list[str], tab_width: int) -> Skipped:
-    """The region's problems, with the text of their lines and columns counted with tabs
-    expanded, as in the editor."""
-    for problem in problems[:MAX_PROBLEMS]:
+    """The region's problems, located for messages."""
+    locate(problems[:MAX_PROBLEMS], lines, tab_width)
+    return Skipped(problems[0].line, problems[0].reason, problems)
+
+
+def locate(problems: list[Problem], lines: list[str], tab_width: int) -> None:
+    """Add the text of each problem's line, and count its column with tabs expanded, as
+    in the editor."""
+    for problem in problems:
         text = split_eol(lines[problem.line - 1])[0]
         if problem.column is not None:
             start = len(text[: problem.column].expandtabs(tab_width))
             end = len(text[: problem.column + problem.span].expandtabs(tab_width))
             problem.column, problem.span = start, max(end - start, 1)
         problem.text = text.expandtabs(tab_width)
-    return Skipped(problems[0].line, problems[0].reason, problems)
 
 
 # --------------------------------------------------------------------------- CLI
@@ -1594,8 +1646,15 @@ def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callab
         for table in tables:
             if table.changed:
                 print(f"{name}:{table.line}:{table.column}: error: table should be aligned", file=sys.stderr)
+                for fix in table.fixes:  # D35
+                    print(f"{place(name, fix)}: note: {fix.reason}", file=sys.stderr)
     sys.stderr.flush()
     return code
+
+
+def place(name: str, problem: Problem) -> str:
+    """``FILE:LINE:COL``, or ``FILE:LINE`` for a problem with the whole line."""
+    return f"{name}:{problem.line}" + ("" if problem.column is None else f":{problem.column + 1}")
 
 
 def describe_skipped(name: str, region: Skipped) -> list[str]:
@@ -1607,12 +1666,11 @@ def describe_skipped(name: str, region: Skipped) -> list[str]:
         return [f"{name}:{region.line}: info: {region.reason}"]
     lines = []
     for problem in region.problems[:MAX_PROBLEMS]:
-        place = f"{name}:{problem.line}" + ("" if problem.column is None else f":{problem.column + 1}")
-        lines.append(f"{place}: error: table left unchanged: {problem.reason}")
+        lines.append(f"{place(name, problem)}: error: table left unchanged: {problem.reason}")
         if problem.column is not None:
             lines += excerpt(problem)
         if problem.hint:
-            lines.append(f"{place}: note: {problem.hint}")
+            lines.append(f"{place(name, problem)}: note: {problem.hint}")
     rest = region.problems[MAX_PROBLEMS:]
     if rest:
         lines.append(
