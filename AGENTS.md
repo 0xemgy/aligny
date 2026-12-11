@@ -259,6 +259,11 @@ uv run ruff check; uv run ruff format
 - In PowerShell, `... | Select-Object -First N` stops the pipeline early, so
   `$LASTEXITCODE` afterwards is meaningless; check exit codes with a full run.
   `Get-Content` drops line endings, so compare files as bytes, not via PowerShell strings.
+- PowerShell has no `<` input redirection (`aligny.py --stdin < file` is a parse error);
+  use the Bash tool for that. `git commit -F -` with a here-string treats the message as
+  a pathspec: write the message to a file and use `git commit -F FILE`.
+- Before numbering a new decision, look up the highest D-number in AGENTS.md and the
+  latest handover: numbers are project-wide (D25–D27 were once reused by mistake).
 - `pip install --target` of the clang-format wheel contains a launcher and the real binary
   (`clang_format/data/bin/clang-format.exe`); use the real one.
 
