@@ -21,6 +21,7 @@ from aligny import (
     TableInfo,
     align_regions,
     align_tables,
+    as_line_comment,
     describe_skipped,
     excerpt,
     expand_files,
@@ -118,8 +119,7 @@ class ReasonTests(unittest.TestCase):
                 4,
                 'neither a row "{ ... }," nor a header comment "// label, ..."',
             ),
-            "// a, b\n{ 1, 2 },\n\n": (4, 'a blank line before "clang-format on"'),
-            "// a, b\n\n{ 1, 2 },\n": (3, "a blank line before the first row"),
+            "// a, b\n{ 1, 2 } x\n": (3, 'the row does not end with "},"'),
             "// a, b\n{ 1, 2 },\n{ 1 },\n": (4, "this row has 1 value, the first row (line 3) has 2"),
             "// a, b\n{ 1, 2 },\n{ 1, { 2 } },\n": (
                 4,
@@ -133,6 +133,7 @@ class ReasonTests(unittest.TestCase):
                 'label 2 has no label for the first item after ".c.e"',
             ),
             "": (1, "no table in this region"),
+            "\n \n": (1, "no table in this region"),
             "int x;\n": (1, "no table in this region"),
             "// a\n": (1, "no table in this region"),
             "{ 1 },\n": (2, "a table needs a header line and at least one row"),
@@ -345,12 +346,23 @@ class LayoutTests(unittest.TestCase):
         )
         self.assertEqual(format_source(source), expected)
 
-    def test_key_label_wins_when_the_label_count_is_ambiguous(self) -> None:
-        # Three labels fit "key + one per column" and "one per item": the former wins.
-        # "// k" ends on stop 4, so "=" (and the key label's comma) skip to stop 8.
+    def test_designated_rows_take_no_key_label(self) -> None:
+        # The [KEY] column takes no label (D39), so three labels for two columns are one
+        # per item: "k" above 1 (column 8), "a" above 2 (16), "list" above 3 (22).
         source = "// clang-format off\n// k, a, list\n[K] = { 1, { 2, 3 } },\n// clang-format on\n"
-        expected = "// clang-format off\n// k    ,   a   , list\n[K]     = { 1   , { 2, 3 }  },\n// clang-format on\n"
+        expected = (
+            "// clang-format off\n//      k   ,   a   , list\n"
+            "[K] = { 1   , { 2   , 3     }   },\n// clang-format on\n"
+        )
         self.assertEqual(format_source(source), expected)
+
+    def test_a_label_for_the_key_is_reported(self) -> None:
+        source = "// clang-format off\n// key, a, b\n[K] = { 1, 2 },\n// clang-format on\n"
+        self.assertEqual(format_source(source), source)
+        problem = align_regions(source)[2][0].problems[0]
+        self.assertEqual(problem.reason, 'label 1 ("key") labels the [KEY] column, which takes no label')
+        self.assertEqual((problem.line, problem.column, problem.span), (2, 3, 3))
+        self.assertEqual(problem.hint, 'remove "key" and its comma')
 
     def test_designated_cells_keep_their_designator(self) -> None:
         source = "// clang-format off\n// a, list\n{ .a=1, .list ={2,3} },\n// clang-format on\n"
@@ -417,15 +429,90 @@ class RegionTests(unittest.TestCase):
         expected = "// clang-format off\n//  a\n{   1   },\n\r\n\n{   22  },\n// clang-format on\n"
         self.assertEqual(format_source(source), expected)  # each blank line keeps its line ending
 
-    def test_blank_lines_at_the_edges_are_not_conformant(self) -> None:
-        for lines in (
-            ["", "// a", "{1},", "{2},"],
-            ["// a", "", "{1},", "{2},"],
-            ["// a", "{1},", "{2},", " "],
-        ):
+    def test_blank_lines_at_the_edges_are_removed(self) -> None:
+        # D34: before the first row and after the last one; the table counts from its header
+        expected = "// clang-format off\n//  a\n{   1   },\n{   2   },\n// clang-format on\n"
+        cases = {
+            ("", "// a", "{1},", "{2},"): (
+                3,
+                [(2, None, "formatting removes this blank line before the first row")],
+            ),
+            ("// a", "", "{1},", "{2},"): (
+                2,
+                [(3, None, "formatting removes this blank line before the first row")],
+            ),
+            ("// a", "{1},", "{2},", " ", "\t"): (
+                2,
+                [
+                    (5, None, 'formatting removes this blank line before "clang-format on"'),
+                    (6, None, 'formatting removes this blank line before "clang-format on"'),
+                ],
+            ),
+        }
+        for lines, (header, fixes) in cases.items():
             with self.subTest(lines=lines):
                 source = "\n".join(["// clang-format off", *lines, "// clang-format on", ""])
+                text, [table], skipped = align_regions(source)
+                self.assertEqual((text, skipped), (expected, []))
+                self.assertEqual(table.line, header)
+                self.assertEqual([(fix.line, fix.column, fix.reason) for fix in table.fixes], fixes)
+
+    def test_mechanical_fixes_in_rows_and_headers(self) -> None:
+        # D34: the layout writes these as if they were right, and notes each fix (D35)
+        source = (
+            "// clang-format off\n"
+            "\t// a, b,\n"
+            "{ 1, 2, }, /* c */\n"
+            "{ 3, 4 } // d\n"
+            "{ 5, 6 }\n"
+            "// clang-format on\n"
+        )
+        expected = (
+            "// clang-format off\n"
+            "//  a   , b\n"
+            "{   1   , 2 },  // c\n"
+            "{   3   , 4 },  // d\n"
+            "{   5   , 6 },\n"
+            "// clang-format on\n"
+        )
+        text, [table], _ = align_regions(source)
+        self.assertEqual(text, expected)
+        self.assertEqual(
+            [(fix.line, fix.column, fix.reason) for fix in table.fixes],
+            [
+                (2, 11, 'formatting removes the "," at the end of the header'),  # tab counted as 4
+                (3, 6, 'formatting removes the "," before "}"'),
+                (3, 11, 'formatting writes the comment as "// c"'),
+                (4, 7, 'formatting adds "," after "}"'),
+                (5, 7, 'formatting adds "," after "}"'),
+            ],
+        )
+        self.assertEqual(format_source(text), text)
+
+    def test_what_is_not_fixed(self) -> None:
+        # D34: only what has one clear fix; Doxygen comments, ",," and code stay errors
+        for row, header in (
+            ("{ 1, 2 }, /** c */", "// a, b"),
+            ("{ 1, 2 }, /*! c */", "// a, b"),
+            ("{ 1, 2 }, /* c */ /* d */", "// a, b"),
+            ("{ 1, 2 } x", "// a, b"),
+            ("{ 1, 2, , },", "// a, b"),
+            ("{ , },", "// a, b"),
+            ("{ 1, 2 },", "// a,, b"),
+            ("{ 1, 2 },", "// a, b,,"),
+        ):
+            with self.subTest(row=row, header=header):
+                source = f"// clang-format off\n{header}\n{row}\n// clang-format on\n"
                 self.assertEqual(align_tables(source), (source, []))
+
+    def test_line_comments_from_block_comments(self) -> None:
+        cases = {"/* c */": "// c", "/*c*/": "// c", "/* */": "//", "/* a // b */": "// a // b"}
+        for block, line in cases.items():
+            with self.subTest(block=block):
+                self.assertEqual(as_line_comment(block), line)
+        for text in ("/**/", "/** c */", "/*! c */", "/* a */ b", "/* a */ /* b */", "// c", "/* c"):
+            with self.subTest(text=text):
+                self.assertIsNone(as_line_comment(text))
 
 
 class NewlineTests(unittest.TestCase):
@@ -553,7 +640,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
 
     def test_dry_run_is_quiet_when_everything_is_aligned(self) -> None:
         self.assertEqual(
-            self.run_main("-n", str(self.second), str(self.plain), str(NONCONFORMANT)), (0, "", "")
+            self.run_main("-n", str(self.second), str(self.plain), str(CONFORMANT_EXPECTED)), (0, "", "")
         )
 
     def test_verbose_dry_run_prints_status_per_file(self) -> None:
@@ -645,21 +732,25 @@ class DryRunAndVerboseTests(unittest.TestCase):
     def test_without_verbose_formatting_prints_nothing(self) -> None:
         self.assertEqual(self.run_main(str(self.first), str(self.second)), (0, "", ""))
 
-    def test_verbose_reports_a_table_left_unchanged_as_an_error(self) -> None:
+    def test_a_table_left_unchanged_is_an_error(self) -> None:
+        # D36, D38: always reported; a dry run exits with 1, formatting with 0
         self.plain.write_bytes(b"int x;\n// clang-format off\n// a, b, c\n{ 1, 2 },\n// clang-format on\n")
-        for args in (["--verbose"], ["-v", "-n"], ["-vv"]):
+        errors = (
+            f"{self.plain}:3:1: error: table left unchanged: the header has 3 labels, the rows need 2\n"
+            "    3 | // a, b, c\n"
+            "      | ^\n"
+            f"{self.plain}:3:1: note: labels: a, b, c; values of the first row (line 4): 1, 2\n"
+        )
+        status = f"Formatting [1/1] {self.plain} ... "
+        cases = {
+            (): (0, errors),
+            ("-n",): (1, errors),
+            ("-v",): (0, status + "SKIPPED (0 tables found)\n" + errors),
+            ("-vv", "-n"): (1, status + "ERROR (0 tables found)\n" + errors),
+        }
+        for args, (code, err) in cases.items():
             with self.subTest(args=args):
-                status, out, err = self.run_main(*args, str(self.plain))
-                self.assertEqual((status, out), (1, ""))
-                self.assertEqual(
-                    err,
-                    f"Formatting [1/1] {self.plain} ... ERROR (0 tables found)\n"
-                    f"{self.plain}:3:1: error: table left unchanged: the header has 3 labels, the rows need 2\n"
-                    "    3 | // a, b, c\n"
-                    "      | ^\n"
-                    f"{self.plain}:3:1: note: labels: a, b, c; values of the first row (line 4): 1, 2\n",
-                )
-        self.assertEqual(self.run_main(str(self.plain)), (0, "", ""))
+                self.assertEqual(self.run_main(*args, str(self.plain)), (code, "", err))
 
     def test_regions_without_a_table_are_noted_only_with_vv(self) -> None:
         self.plain.write_bytes(b"// clang-format off\n#define A 1\n// clang-format on\n")
@@ -670,17 +761,42 @@ class DryRunAndVerboseTests(unittest.TestCase):
             (0, "", skipped + f"{self.plain}:1: info: no table in this region\n"),
         )
 
-    def test_one_table_left_unchanged_makes_a_verbose_run_exit_with_1(self) -> None:
-        self.plain.write_bytes(b"// clang-format off\n{ 1 },\n// clang-format on\n")
-        status, _, err = self.run_main("-v", str(self.second), str(self.plain))
-        self.assertEqual(status, 1)
+    def test_dry_run_notes_each_fix_under_its_error(self) -> None:
+        # D35: formatting would fix the table, so it is one that should be aligned
+        self.plain.write_bytes(b"// clang-format off\n\n// a, b\n{ 1, 2 }\n// clang-format on\n")
         self.assertEqual(
-            err.splitlines()[0], f"Formatting [1/2] {self.second} ... OK (1 table found, 0 aligned)"
+            self.run_main("-n", str(self.plain)),
+            (
+                1,
+                "",
+                f"{self.plain}:3:1: error: table should be aligned\n"
+                f"{self.plain}:2: note: formatting removes this blank line before the first row\n"
+                f'{self.plain}:4:8: note: formatting adds "," after "}}"\n',
+            ),
         )
-        self.assertEqual(err.splitlines()[1], f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)")
+        self.assertEqual(self.run_main(str(self.plain)), (0, "", ""))
+        self.assertEqual(
+            self.plain.read_bytes(), b"// clang-format off\n//  a   , b\n{   1   , 2 },\n// clang-format on\n"
+        )
 
-    def test_dry_run_without_verbose_prints_no_notes(self) -> None:
-        self.assertEqual(self.run_main("-n", str(NONCONFORMANT)), (0, "", ""))
+    def test_one_table_left_unchanged_makes_a_dry_run_exit_with_1(self) -> None:
+        self.plain.write_bytes(b"// clang-format off\n{ 1 },\n// clang-format on\n")
+        status, _, err = self.run_main("-n", "-v", str(self.second), str(self.plain))
+        self.assertEqual(status, 1)
+        self.assertEqual(err.splitlines()[0], f"Formatting [1/2] {self.second} ... OK (1 table found)")
+        self.assertEqual(err.splitlines()[1], f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)")
+        self.assertEqual(self.run_main(str(self.second), str(self.plain))[0], 0)
+
+    def test_formatting_on_stdin_keeps_its_output_despite_errors(self) -> None:
+        # the editor drops the output on a non-zero exit (D36)
+        source = "int x;\n// clang-format off\n// a\n{ 1, 2 },\n// clang-format on\n" + TABLE
+        for verbose in ([], ["-v"]):
+            with self.subTest(verbose=verbose):
+                command = [sys.executable, str(SCRIPT), "--stdin", *verbose]
+                result = subprocess.run(command, input=source.encode(), capture_output=True)
+                self.assertEqual(result.returncode, 0)
+                self.assertTrue(result.stdout.decode().endswith(ALIGNED_TABLE))
+                self.assertIn("<stdin>:3:1: error: table left unchanged:", result.stderr.decode())
 
     def test_tab_width_option(self) -> None:
         status, _, _ = self.run_main("--tab-width", "8", str(self.second))

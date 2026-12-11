@@ -51,7 +51,7 @@ DEFAULT_TAB_WIDTH = 4
 ENCODING = "utf-8"
 
 EXIT_OK = 0
-EXIT_UNALIGNED = 1  # --dry-run found unaligned tables, or --verbose tables left unchanged
+EXIT_UNALIGNED = 1  # --dry-run found unaligned tables or tables left unchanged
 EXIT_ERROR = 2  # usage, file or clang-format errors
 GLOB_CHARS = frozenset("*?[")
 
@@ -175,11 +175,13 @@ class Row:
     comment: str = ""  # trailing "// ..." comment, or ""
     line: int = 0  # 1-based line in the file, for messages
     text: str = ""  # the line without its line ending, to locate problems in it
+    fixes: list[Problem] = field(default_factory=list)  # what the layout corrects (D34)
 
 
 @dataclass
 class Problem:
-    """Something that keeps a region from being a conformant table, for messages."""
+    """Something that keeps a region from being a conformant table, for messages; or,
+    as a fix, something the layout corrects (D34), noted in dry runs (D35)."""
 
     reason: str
     line: int = 0  # 1-based line in the file
@@ -234,6 +236,7 @@ class TableInfo:
     line: int  # 1-based line of the header comment
     column: int  # 1-based column of the header's "//", tabs counted to the next stop
     changed: bool
+    fixes: list[Problem] = field(default_factory=list)  # corrected on the way (D34)
 
 
 @dataclass
@@ -254,10 +257,10 @@ class UnionColumn:
 @dataclass
 class Table:
     labels: list[list[str]]  # per value column: one label, or one per nested-list item
-    key_label: str | None  # extra leading header label for the designator column
     rows: list[Row]
     per_item: bool = False  # the header labels every nested-list item
     union: UnionColumn | None = None  # only tables with a union column have several headers
+    fixes: list[Problem] = field(default_factory=list)  # what the layout corrects (D34)
 
     @property
     def header_count(self) -> int:
@@ -427,19 +430,34 @@ def parse_row(content: str) -> Row | Problem:
             hint="join the row onto one line, or close what it leaves open (a bracket, string or comment)",
         )
     end, values = split
-    tail = rest[end + 1 :].strip()
-    comment = tail[1:].strip()
-    if not tail.startswith(","):
-        hint = 'add "," after "}"' if not tail or tail.startswith(LINE_COMMENT) else ""
-        return Problem('the row does not end with "},"', column=column_of(content, rest) + end, hint=hint)
+    fixes: list[Problem] = []
+    brace = column_of(content, rest) + end
+    comment = rest[end + 1 :].strip()
+    if comment.startswith(","):
+        comment = comment[1:].strip()
+    elif not comment or comment.startswith(LINE_COMMENT) or as_line_comment(comment):
+        fixes.append(Problem('formatting adds "," after "}"', column=brace))
+    else:
+        return Problem('the row does not end with "},"', column=brace)
     if comment and not comment.startswith(LINE_COMMENT):
-        return Problem(
-            'only a "// ..." comment may follow a row',
-            column=column_of(content, comment),
-            span=len(comment),
-            hint='write it as a "// ..." comment' if comment.startswith("/*") else "",
+        line_comment = as_line_comment(comment)
+        column = column_of(content, comment)
+        if line_comment is None:
+            return Problem(
+                'only a "// ..." comment may follow a row',
+                column=column,
+                span=len(comment),
+                hint='write it as a "// ..." comment' if comment.startswith("/*") else "",
+            )
+        fixes.append(Problem(f'formatting writes the comment as "{shorten(line_comment)}"', column=column))
+        comment = line_comment
+    if len(values) > 1 and values[-1] == "" and "" not in values[:-1]:  # "{ 1, 2, }"
+        comma = len(rest[:end].rstrip()) - 1
+        fixes.append(
+            Problem('formatting removes the "," before "}"', column=column_of(content, rest) + comma)
         )
-    if "" in values:  # also rejects "{}" and "{ 1, 2, }"
+        values = values[:-1]
+    if "" in values:  # also rejects "{}" and "{ 1, , 2 }"
         k = values.index("")
         start = part_starts(rest, values)[k]
         if k:  # mark the "," before the empty value
@@ -449,7 +467,18 @@ def parse_row(content: str) -> Row | Problem:
             column=column_of(content, rest) + start,
             hint='remove the extra ","' if len(values) > 1 else "",
         )
-    return Row(designator, values, comment, text=content)
+    return Row(designator, values, comment, text=content, fixes=fixes)
+
+
+def as_line_comment(text: str) -> str | None:
+    """``/* c */`` written as ``// c`` (D34); None for anything else, also for Doxygen's
+    ``/** c */`` and ``/*! c */``, whose ``//`` form (``///``, ``//!``) is a choice."""
+    if not text.startswith("/*") or not text.endswith("*/") or len(text) < 5:
+        return None
+    inner = text[2:-2]
+    if inner[0] in "*!" or "*/" in inner:
+        return None
+    return f"{LINE_COMMENT} {inner.strip()}".rstrip()
 
 
 def parse_header(content: str) -> list[str] | None:
@@ -589,6 +618,7 @@ class Line:
     number: int  # 1-based line in the file
     text: str  # the line without its line ending
     problem: Problem | None = None  # why it is neither
+    fixes: list[Problem] = field(default_factory=list)  # what the layout corrects (D34)
 
 
 def parse_line(line: str, number: int) -> Line:
@@ -596,17 +626,26 @@ def parse_line(line: str, number: int) -> Line:
     row = parse_row(content)
     if isinstance(row, Row):
         row.line = number
-        return Line(row, None, number, content)
+        for fix in row.fixes:
+            fix.line = number
+        return Line(row, None, number, content, fixes=row.fixes)
     header = parse_header(content)
+    fixes = []
     if header is None and HEADER_RE.match(content):
-        start = next(start for (start, length) in label_spans(content) if not length)
-        row = Problem(
-            'a header comment with an empty label (",," or a "," at the end)',
-            column=start,
-            hint='remove the extra "," or add the missing label',
-        )
+        labels = [label.strip() for label in HEADER_RE.match(content)[1].split(",")]
+        if len(labels) > 1 and labels[-1] == "" and "" not in labels[:-1]:  # "// a, b,"
+            header = labels[:-1]
+            column = content.rstrip().rfind(",")
+            fixes.append(Problem('formatting removes the "," at the end of the header', number, column))
+        else:
+            start = next(start for (start, length) in label_spans(content) if not length)
+            row = Problem(
+                'a header comment with an empty label (",," or a "," at the end)',
+                column=start,
+                hint='remove the extra "," or add the missing label',
+            )
     row.line = number
-    return Line(None, header, number, content, row)
+    return Line(None, header, number, content, row, fixes)
 
 
 def parse_table(lines: list[str], numbers: list[int]) -> Table:
@@ -622,12 +661,14 @@ def parse_table(lines: list[str], numbers: list[int]) -> Table:
     if problems:
         raise NotConformant.of([problem for problem in problems if problem is not None])
     try:
-        return parse_plain_table(parsed)
+        table = parse_plain_table(parsed)
     except NotConformant as plain:
         try:
-            return parse_union_table(parsed)
+            table = parse_union_table(parsed)
         except NoUnionColumn as union:
             raise (union if union.reason else plain) from None
+    table.fixes = [fix for line in parsed for fix in line.fixes]
+    return table
 
 
 def check_rows(rows: list[Row]) -> None:
@@ -681,27 +722,37 @@ def parse_plain_table(lines: list[Line]) -> Table:
     designated = raw[0].designator is not None
     rows = parse_cells(raw)
     counts = [item_count(cell) for cell in rows[0].values]
-    labels = assign_labels(header, counts, designated)
+    labels = assign_labels(header, counts)
     if labels is None:
+        if designated and assign_labels(header[1:], counts) is not None:
+            raise NotConformant.of([key_label_problem(lines[0])])
         values = ", ".join(map(str, raw[0].values))
         raise NotConformant(
-            label_count_problem(len(header), counts, designated),
+            label_count_problem(len(header), counts),
             lines[0].number,
             comment_column(lines[0].text),
             hint=f"labels: {shorten(', '.join(header))}; values of the first row (line {raw[0].line}): "
             f"{shorten(values)}",
         )
-    key_label, column_labels, per_item = labels
+    column_labels, per_item = labels
     columns = [[row.values[k] for row in rows] for k in range(len(column_labels))]
     if any(labels_union(column[0], cells) for column, cells in zip(column_labels, columns, strict=True)):
         raise NotConformant("a union header", lines[0].number)  # parse_union_table decides
-    return Table(column_labels, key_label, rows, per_item)
+    return Table(column_labels, rows, per_item)
 
 
-def label_count_problem(labels: int, counts: list[int], designated: bool) -> str:
+def key_label_problem(line: Line) -> Problem:
+    """A header whose labels would fit with the first one left out: a label for the
+    ``[KEY]`` column, which takes none (D39)."""
+    label = (line.header or [""])[0]
+    start, length = label_spans(line.text)[0]
+    reason = f'label 1 ("{label}") labels the [KEY] column, which takes no label'
+    return Problem(reason, line.number, start, length, f'remove "{label}" and its comma')
+
+
+def label_count_problem(labels: int, counts: list[int]) -> str:
     """Say how many labels a header may have, for messages."""
-    sizes = {sum(counts), len(counts)}
-    allowed = sorted(sizes | ({size + 1 for size in sizes} if designated else set()))
+    allowed = sorted({sum(counts), len(counts)})
     return f"the header has {plural(labels, 'label')}, the rows need {' or '.join(map(str, allowed))}"
 
 
@@ -723,24 +774,18 @@ def labels_union(label: str, cells: list[Cell]) -> bool:
     return any(words[0] == prefix or words[0].startswith(prefix + ".") for prefix in prefixes)
 
 
-def assign_labels(
-    header: list[str], counts: list[int], designated: bool
-) -> tuple[str | None, list[list[str]], bool] | None:
+def assign_labels(header: list[str], counts: list[int]) -> tuple[list[list[str]], bool] | None:
     """Split the header labels over the columns, or return None if they do not fit.
 
     Every column gets one label, or every nested-list column gets one label per item
-    (``counts``); designated tables may have an extra leading label for the key. The
-    first reading that fits wins, so when "key + one per column" and "one per item"
-    have the same number of labels, the header is read as the former.
+    (``counts``). The ``[KEY]`` of designated rows takes no label (D39), so a count
+    never fits two readings with different columns.
     """
     for per_item in (False, True):
         sizes = counts if per_item else [1] * len(counts)
-        for keyed in (False, True) if designated else (False,):
-            if len(header) != keyed + sum(sizes):
-                continue
-            labels = iter(header[keyed:])
-            columns = [[next(labels) for _ in range(size)] for size in sizes]
-            return (header[0] if keyed else None), columns, per_item
+        if len(header) == sum(sizes):
+            labels = iter(header)
+            return [[next(labels) for _ in range(size)] for size in sizes], per_item
     return None
 
 
@@ -776,7 +821,6 @@ def parse_union_item(item: str) -> UnionItem | None:
 class UnionHeader:
     """One header line of a table with a union column, split over its columns."""
 
-    key_label: str | None
     labels: list[list[str]]  # per column; empty for the union column
     word: str  # ".cfg.digital" (one type) or ".cfg" (every type without its own header)
     items: list[str]  # the labels of the union member's items
@@ -785,16 +829,17 @@ class UnionHeader:
 
 
 def split_union_header(
-    line: Line, counts: list[int], union: int, prefix: str, keyed: bool
+    line: Line, counts: list[int], union: int, prefix: str, skip: int = 0
 ) -> UnionHeader | Problem:
     """Split a header line over the columns; the union column takes what is left.
 
     The union column's first label starts with ``.cfg.type`` or ``.cfg``, which sits
     above the designator, followed by the label of the first item. Returns why not,
-    if the line does not fit.
+    if the line does not fit. ``skip`` leaves out labels at the start, to find a label
+    for the ``[KEY]`` column.
     """
     header = line.header or []
-    before = keyed + sum(counts[:union])
+    before = skip + sum(counts[:union])
     count = len(header) - before - sum(counts[union + 1 :])
     if count < 1:
         reason = f"the header has {plural(len(header), 'label')}, too few for the columns"
@@ -814,11 +859,11 @@ def split_union_header(
         reason = f'label {before + 1} has no label for the first item after "{word}"'
         return Problem(reason, line.number, start, length, f'add the first item\'s label after "{word}"')
     sizes = [count if k == union else size for k, size in enumerate(counts)]
-    labels = iter(header[keyed:])
+    labels = iter(header[skip:])
     columns = [[next(labels) for _ in range(size)] for size in sizes]
     columns[union] = []
     items = [first, *header[before + 1 : before + count]]
-    return UnionHeader(header[0] if keyed else None, columns, word, items, line.number, line.text)
+    return UnionHeader(columns, word, items, line.number, line.text)
 
 
 def split_union_headers(
@@ -826,28 +871,25 @@ def split_union_headers(
 ) -> list[UnionHeader]:
     """Split every header line; all must agree on the labels outside the union column.
 
-    Designated tables are read without and with a key label; if neither fits, the
-    reason comes from the reading that got further.
+    In designated tables, a line that fits only without its first label labels the
+    ``[KEY]`` column, which takes none (D39).
     """
-    failures: list[tuple[int, Problem]] = []  # header lines that fit, the problem
-    for keyed in (False, True) if designated else (False,):
-        parts: list[UnionHeader] = []
-        for line in headers:
-            part = split_union_header(line, counts, union, prefix, keyed)
-            if isinstance(part, Problem):
-                failures.append((len(parts), part))
-                break
-            if parts and outer_key(part) != outer_key(parts[0]):
-                reason = (
-                    "this header line labels the other columns differently from the first one "
-                    f"(line {parts[0].line})"
-                )
-                failures.append((len(parts), Problem(reason, line.number, comment_column(line.text))))
-                break
-            parts.append(part)
-        else:
-            return parts
-    raise NotConformant.of([max(failures, key=lambda failure: failure[0])[1]])
+    parts: list[UnionHeader] = []
+    for line in headers:
+        part = split_union_header(line, counts, union, prefix)
+        if isinstance(part, Problem):
+            keyed = split_union_header(line, counts, union, prefix, skip=1)
+            if designated and isinstance(keyed, UnionHeader):
+                part = key_label_problem(line)
+            raise NotConformant.of([part])
+        if parts and outer_key(part) != outer_key(parts[0]):
+            reason = (
+                "this header line labels the other columns differently from the first one "
+                f"(line {parts[0].line})"
+            )
+            raise NotConformant(reason, line.number, comment_column(line.text))
+        parts.append(part)
+    return parts
 
 
 def label_key(labels: list[str]) -> tuple[str, ...]:
@@ -857,7 +899,7 @@ def label_key(labels: list[str]) -> tuple[str, ...]:
 
 def outer_key(header: UnionHeader) -> tuple[tuple[str, ...], ...]:
     """The labels of a header line outside the union column, as they are compared."""
-    return (label_key([header.key_label or ""]), *map(label_key, header.labels))
+    return tuple(map(label_key, header.labels))
 
 
 def group_union(
@@ -925,7 +967,7 @@ def typed_column(rows: list[Row], column: int) -> list[TypedCell] | None:
     return typed
 
 
-def parse_union_table(lines: list[Line]) -> Table | None:
+def parse_union_table(lines: list[Line]) -> Table:
     """Parse a table with a union column: header lines (the first line is one) and rows.
 
     Exactly one column holds ``.cfg.type = { ... }`` in every row, with the same
@@ -987,7 +1029,7 @@ def parse_union_table(lines: list[Line]) -> Table | None:
     designated = parsed[0].designator is not None
     parts = split_union_headers(headers, counts, union, prefix, designated)
     grouped = group_union(parts, typed, parsed, prefix, union)
-    return Table(parts[0].labels, parts[0].key_label, parsed, per_item=True, union=grouped)
+    return Table(parts[0].labels, parsed, per_item=True, union=grouped)
 
 
 def union_look_problem(rows: list[Row], column: int, headers: list[list[str]]) -> NoUnionColumn | None:
@@ -1216,8 +1258,6 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
     eq_col = base
     if table.designated:
         lead = max(len(row.designator or "") for row in table.rows)
-        if table.key_label is not None:
-            lead = max(lead, len("// ") + len(table.key_label))
         eq_col = stop_after(base + lead, tab_width)
         first_col = tab_stop(eq_col + len(DESIGNATED_LEAD), tab_width)
     else:
@@ -1257,8 +1297,6 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
         return line
 
     header_lead = indent + "//"
-    if table.key_label is not None:
-        header_lead = pad(header_lead + " " + table.key_label, eq_col) + ","
     bodies = []
     for r, row in enumerate(table.rows):
         lead = pad(indent + row.designator, eq_col) + "= {" if row.designator else indent + "{"
@@ -1281,34 +1319,37 @@ def is_blank(line: str) -> bool:
     return not split_eol(line)[0].strip()
 
 
-def format_region(lines: list[str], base: int, tab_width: int, number: int) -> list[str]:
+def format_region(
+    lines: list[str], base: int, tab_width: int, number: int
+) -> tuple[list[str], list[Problem]]:
     """Align the table between two markers; raise NotConformant if it is not a
     conformant table. ``number`` is the 1-based line of ``lines[0]`` in the file.
+    Also return what the layout corrected (D34), in line order.
 
     Blank lines are allowed after the first row, also around header lines that
-    repeat between rows, but not in the header lines at the top or after the last
-    line; they are kept, emptied.
+    repeat between rows; they are kept, emptied. Blank lines in the header lines at
+    the top and after the last row are removed.
     """
     if not lines:
         raise NotConformant("the region is empty", number - 1)
     kinds = ["blank" if is_blank(line) else "header" if is_header(line) else "row" for line in lines]
-    if kinds[-1] == "blank":
-        raise NotConformant(
-            'a blank line before "clang-format on"', number + len(kinds) - 1, hint="remove this blank line"
-        )
     first_row = kinds.index("row") if "row" in kinds else len(kinds)
-    if "blank" in kinds[:first_row]:
-        raise NotConformant(
-            "a blank line before the first row", number + kinds.index("blank"), hint="remove this blank line"
-        )
+    last = max((k for k, kind in enumerate(kinds) if kind != "blank"), default=-1)
+    removed = [k for k, kind in enumerate(kinds) if kind == "blank" and not first_row < k < last]
     kept = [k for k, kind in enumerate(kinds) if kind != "blank"]
+    if not kept:
+        raise NotConformant("the region is empty", number - 1)
     table = parse_table([lines[k] for k in kept], [number + k for k in kept])
     headers, rows = layout_table(table, base, tab_width)
     formatted = {"header": iter(headers), "row": iter(rows)}
-    return [
+    where = {k: 'before "clang-format on"' if k > last else "before the first row" for k in removed}
+    fixes = [Problem(f"formatting removes this blank line {where[k]}", number + k) for k in removed]
+    out = [
         ("" if kind == "blank" else next(formatted[kind])) + split_eol(line)[1]
-        for line, kind in zip(lines, kinds, strict=True)
+        for k, (line, kind) in enumerate(zip(lines, kinds, strict=True))
+        if k not in where
     ]
+    return out, sorted([*fixes, *table.fixes], key=lambda fix: (fix.line, fix.column or 0))
 
 
 def is_header(line: str) -> bool:
@@ -1364,17 +1405,19 @@ def align_regions(
                     comment_column(region[nested]),
                     hint='add "// clang-format on" before this line, or remove it',
                 )
-            aligned = format_region(region, len(off[1].expandtabs(tab_width)), tab_width, i + 2)
+            aligned, fixes = format_region(region, len(off[1].expandtabs(tab_width)), tab_width, i + 2)
         except NotConformant as exc:
             if nested is None and not holds_table(region):
                 skipped.append(Skipped(i + 1, "no table in this region"))
             else:
                 skipped.append(skipped_region(exc.problems, lines, tab_width))
         else:
-            header = split_eol(region[0])[0]
+            first = next(k for k, line in enumerate(region) if not is_blank(line))  # the header
+            header = split_eol(region[first])[0]
             indent = header[: len(header) - len(header.lstrip())]
             column = len(indent.expandtabs(tab_width)) + 1
-            tables.append(TableInfo(i + 2, column, aligned != region))
+            locate(fixes, lines, tab_width)
+            tables.append(TableInfo(i + 2 + first, column, aligned != region, fixes))
             region = aligned
         out += [lines[i], *region, lines[end]]
         i = end + 1
@@ -1401,16 +1444,21 @@ def starts_like_row(text: str) -> bool:
 
 
 def skipped_region(problems: list[Problem], lines: list[str], tab_width: int) -> Skipped:
-    """The region's problems, with the text of their lines and columns counted with tabs
-    expanded, as in the editor."""
-    for problem in problems[:MAX_PROBLEMS]:
+    """The region's problems, located for messages."""
+    locate(problems[:MAX_PROBLEMS], lines, tab_width)
+    return Skipped(problems[0].line, problems[0].reason, problems)
+
+
+def locate(problems: list[Problem], lines: list[str], tab_width: int) -> None:
+    """Add the text of each problem's line, and count its column with tabs expanded, as
+    in the editor."""
+    for problem in problems:
         text = split_eol(lines[problem.line - 1])[0]
         if problem.column is not None:
             start = len(text[: problem.column].expandtabs(tab_width))
             end = len(text[: problem.column + problem.span].expandtabs(tab_width))
             problem.column, problem.span = start, max(end - start, 1)
         problem.text = text.expandtabs(tab_width)
-    return Skipped(problems[0].line, problems[0].reason, problems)
 
 
 # --------------------------------------------------------------------------- CLI
@@ -1567,9 +1615,11 @@ def process_stdin(filename: str | None, clang_format: str | None, tab_width: int
 def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callable[[], Result]) -> int:
     """Run one input, print its progress line and its errors to stderr; return the exit code.
 
+    A table left unchanged is always reported as an error with the reason (D36, D38);
+    a dry run then exits with 1, formatting with 0, so an editor still takes the
+    formatted text.
     ``progress`` is the ``Formatting [n/N] FILE`` prefix, printed with --verbose
-    (``verbosity`` 1), which also reports every table left unchanged as an error with
-    the reason and exits with 1 then; ``-vv`` (2) also notes regions without a table.
+    (``verbosity`` 1); ``-vv`` (2) also notes regions without a table.
     """
     try:
         result = step()
@@ -1579,20 +1629,27 @@ def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callab
         error(exc)
         return EXIT_ERROR
     code, tables = result.code, result.tables
+    unchanged = [region for region in result.skipped if region.problems]
+    if dry_run and unchanged:
+        code = EXIT_UNALIGNED
     if verbosity:
-        unchanged = [region for region in result.skipped if region.problems]
-        if unchanged:
-            code = EXIT_UNALIGNED
         print(f"{progress} ... {status_text(code, tables, dry_run)}", file=sys.stderr)
-        for region in result.skipped if verbosity > 1 else unchanged:
-            for line in describe_skipped(name, region):
-                print(line, file=sys.stderr)
+    for region in result.skipped if verbosity > 1 else unchanged:
+        for line in describe_skipped(name, region):
+            print(line, file=sys.stderr)
     if result.code == EXIT_UNALIGNED:
         for table in tables:
             if table.changed:
                 print(f"{name}:{table.line}:{table.column}: error: table should be aligned", file=sys.stderr)
+                for fix in table.fixes:  # D35
+                    print(f"{place(name, fix)}: note: {fix.reason}", file=sys.stderr)
     sys.stderr.flush()
     return code
+
+
+def place(name: str, problem: Problem) -> str:
+    """``FILE:LINE:COL``, or ``FILE:LINE`` for a problem with the whole line."""
+    return f"{name}:{problem.line}" + ("" if problem.column is None else f":{problem.column + 1}")
 
 
 def describe_skipped(name: str, region: Skipped) -> list[str]:
@@ -1604,12 +1661,11 @@ def describe_skipped(name: str, region: Skipped) -> list[str]:
         return [f"{name}:{region.line}: info: {region.reason}"]
     lines = []
     for problem in region.problems[:MAX_PROBLEMS]:
-        place = f"{name}:{problem.line}" + ("" if problem.column is None else f":{problem.column + 1}")
-        lines.append(f"{place}: error: table left unchanged: {problem.reason}")
+        lines.append(f"{place(name, problem)}: error: table left unchanged: {problem.reason}")
         if problem.column is not None:
             lines += excerpt(problem)
         if problem.hint:
-            lines.append(f"{place}: note: {problem.hint}")
+            lines.append(f"{place(name, problem)}: note: {problem.hint}")
     rest = region.problems[MAX_PROBLEMS:]
     if rest:
         lines.append(
@@ -1698,8 +1754,11 @@ def build_parser() -> argparse.ArgumentParser:
             "write standard output."
         ),
         epilog=(
-            "exit status: 0 success, 1 --dry-run found unaligned tables or --verbose found "
-            "tables left unchanged, 2 usage, file or clang-format error"
+            "Every table left unchanged is reported as "
+            '"FILE:LINE:COL: error: table left unchanged: REASON" with the line and a hint '
+            "(up to 5 per table); formatting still exits with 0. "
+            "exit status: 0 success, 1 --dry-run found unaligned tables or tables left "
+            "unchanged, 2 usage, file or clang-format error"
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s version {__version__}")
@@ -1729,7 +1788,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="change nothing; report each unaligned table as an error at its header "
-        "line and exit with 1 if there is any",
+        "line and exit with 1 if there is any, or any table left unchanged",
     )
     parser.add_argument(
         "-v",
@@ -1738,9 +1797,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help='print "Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
         '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
-        '"SKIPPED (0 tables found)" or "ERROR", and for each table left unchanged '
-        '"FILE:LINE:COL: error: table left unchanged: REASON" with the line and a hint '
-        "(up to 5 per table), then exit with 1; give it twice (-vv) to also note "
+        '"SKIPPED (0 tables found)" or "ERROR"; give it twice (-vv) to also note '
         '"FILE:LINE: info: no table in this region"',
     )
     parser.add_argument(

@@ -12,10 +12,11 @@ static const isr_config_t isr_configs[] = {
   // clang-format on
 };
 
-/* 2. Designated rows with a header label for the designator column. */
+/* 2. Designated rows: the [KEY] column takes no header label, any indentation and spacing
+ *    is replaced. */
 static const item_t items[ITEM_COUNT] = {
     // clang-format off
-    // key          ,   name    , value
+    //                  name    , value
     [ITEM_A]        = { "a"     , 1     },
     [ITEM_LONGER]   = { "bb"    , 22    },
     [ITEM_B]        = { "ccc"   , 333   },
@@ -38,7 +39,7 @@ static const uint8_t lut[4][2] = {
  *    32; the widest last value "22" ends on stop 36, so "}" skips to stop 40. */
 static const pair_t pairs[] = {
     // clang-format off
-    // k        ,   a           , b
+    //              a           , b
     [ABCDEFGH]  = { "abcdef"    , 1     },
     [X]         = { "a"         , 22    },
     // clang-format on
@@ -129,10 +130,11 @@ static const io_config_t io_configs[IO_HANDLE_MAX] = {
     // clang-format on
 };
 
-/* 11a. Per-item labels with a label for the key column. */
+/* 11a. Per-item labels in designated rows: one per item, none for the key, so "name"
+ *     goes above the first value. */
 static const range_t ranges[] = {
     // clang-format off
-    // key      ,   name    ,   lo  , hi
+    //              name    ,   lo  , hi
     [R_A]       = { "a"     , { 1   , 2     }   },
     [R_LONG]    = { "long"  , { 10  , 2000  }   },
     // clang-format on
@@ -179,12 +181,12 @@ static const output_t outputs[] = {
     // clang-format on
 };
 
-/* 12c. A union column in designated rows with a key label, next to a nested list;
+/* 12c. A union column in designated rows, next to a nested list;
  *      chained item designators and a blank line between rows. */
 static const io_t ios[IO_MAX] = {
     // clang-format off
-    // key              ,   .cfg.digital        pin , .get.digital                              ,   range min   , max
-    // key              ,   .cfg.analog         channel , scale , .get.analog                   ,   range min   , max
+    //                      .cfg.digital        pin , .get.digital                              ,   range min   , max
+    //                      .cfg.analog         channel , scale , .get.analog                   ,   range min   , max
     [IO_DOOR]           = { .cfg.digital    = { 3   , .get.digital  = door_get              }   , { 0           , 1     }   },
 
     [IO_TEMPERATURE]    = { .cfg.analog     = { 0       , 0.1f  , .get.analog   = temp_get  }   , { -40         , 125   }   },
@@ -234,5 +236,36 @@ static const pair_cfg_t pairs[] = {
     // clang-format off
     //  name    , .cfg.pair             get     , level     , op
     {   "a"     , .cfg.pair = { .in = { get_a   , HIGH  }   , OP_AND    }   },
+    // clang-format on
+};
+
+/* 13. Mechanical fixes (D34): blank lines before the first row and before "on" are
+ *     removed. */
+static const pin_t pins_a[] = {
+    // clang-format off
+    //  name    , pin
+    {   "a"     , 1     },
+    {   "bb"    , 22    },
+    // clang-format on
+};
+
+/* 13a. A missing "," after "}" is added, an extra "," before "}" or at the end of the
+ *      header is removed, and a block comment after a row becomes a line comment. */
+static const pin_t pins_b[] = {
+    // clang-format off
+    //  name    , pin
+    {   "a"     , 1     },  // first
+    {   "bb"    , 22    },  // second
+    {   "ccc"   , 333   },
+    // clang-format on
+};
+
+/* 13b. A union column: a blank line between the header lines at the top is removed. */
+static const io_cfg_t fixed_ios[] = {
+    // clang-format off
+    //  name    , .cfg.digital      pin         , prio
+    //  name    , .cfg.analog       channel     , prio
+    {   "door"  , .cfg.digital  = { 3       }   , 1     },
+    {   "temp"  , .cfg.analog   = { 0       }   , 2     },
     // clang-format on
 };

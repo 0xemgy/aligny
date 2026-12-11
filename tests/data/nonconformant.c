@@ -15,13 +15,6 @@ int untouched_outside[] = {1,2,  3};
 { 1, 2 },
 // clang-format on
 
-/* Last row does not end with a comma. */
-// clang-format off
-// a, b
-{ 1, 2 },
-{ 3, 4 }
-// clang-format on
-
 /* Designated and positional rows mixed. */
 // clang-format off
 // a, b
@@ -96,30 +89,6 @@ int untouched_outside[] = {1,2,  3};
 { "oops, 2 },
 // clang-format on
 
-/* Blank line right after the "off" marker. */
-// clang-format off
-
-// a, b
-{ 1, 2 },
-{ 3, 4 },
-// clang-format on
-
-/* Blank line between the header and the first row. */
-// clang-format off
-// a, b
-
-{ 1, 2 },
-{ 3, 4 },
-// clang-format on
-
-/* Blank line right before the "on" marker. */
-// clang-format off
-// a, b
-{ 1, 2 },
-{ 3, 4 },
-
-// clang-format on
-
 /* Blank lines between rows do not make a table with a bad row conformant. */
 // clang-format off
 // a, b
@@ -128,22 +97,16 @@ int untouched_outside[] = {1,2,  3};
 { 3 },
 // clang-format on
 
-/* Trailing block comment after a row (only "//" comments are allowed). */
+/* Trailing Doxygen block comment after a row: its "//" form is a choice. */
 // clang-format off
 // a, b
-{ 1, 2 }, /* note */
+{ 1, 2 }, /**< note */
 // clang-format on
 
 /* Code after a row. */
 // clang-format off
 // a, b
 { 1, 2 }, { 3, 4 },
-// clang-format on
-
-/* Trailing comma inside the braces. */
-// clang-format off
-// a, b
-{ 1, 2, },
 // clang-format on
 
 /* Empty value between commas. */
@@ -242,14 +205,6 @@ static const int t[][2] = {
 { "lid", .cfg.digital = { 3 }, 1 },
 // clang-format on
 
-/* Union column: a blank line between the header lines at the top. */
-// clang-format off
-// name, .cfg.digital pin, prio
-
-// name, .cfg.analog channel, prio
-{ "door", .cfg.digital = { 3 }, 1 },
-// clang-format on
-
 /* Union column: the header does not name the union above its first item. */
 // clang-format off
 // name, pin, prio
@@ -301,6 +256,23 @@ static const int t[][2] = {
 // name, .cfg .in a, b, c
 { "door", .cfg = { .in = { 1, 2 }, 3 } },
 // clang-format on
+
+/* A label for the [KEY] column of designated rows, which takes none (D39). */
+static const item_t keyed_items[] = {
+    // clang-format off
+    // key, name, value
+    [ITEM_A] = { "a", 1 },
+    [ITEM_B] = { "bb", 22 },
+    // clang-format on
+};
+
+/* Union column: a label for the [KEY] column of designated rows (D39). */
+static const io_t keyed_ios[IO_MAX] = {
+    // clang-format off
+    // key, .cfg pin, .get.digital
+    [IO_DOOR] = { .cfg.digital = { 3, .get.digital = door_get } },
+    // clang-format on
+};
 
 /* Nested "off" marker before "on". */
 // clang-format off
