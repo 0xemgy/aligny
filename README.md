@@ -26,11 +26,13 @@ followed by exactly one space.
 
 A region is aligned only if it holds exactly one table: a `// label, label, ...`
 header followed by single-line rows `{ ... },` or `[KEY] = { ... },`. Blank lines may
-separate rows (they are kept), but not follow the `off` marker or the header, or
-precede the `on` marker. Cells may be nested lists `{ a, b }`, nested designators
+separate rows (they are kept). Slips with only one possible fix are fixed on the way:
+blank lines before the first row or after the last one are removed, a missing `,` after
+a row's `}` is added, an extra `,` before it or at the end of the header is removed, and
+a `/* ... */` comment after a row becomes `// ...`. Cells may be nested lists `{ a, b }`, nested designators
 `{ .member = value }`, or carry a designator `.member = value` that is the same in every
-row of the column. The header has one label per column, or one per nested-list item;
-then braced cells are laid out like rows, with their items on tab stops:
+row of the column. The header has one label per column, or one per nested-list item
+(the `[KEY]` of designated rows takes no label); then braced cells are laid out like rows, with their items on tab stops:
 
 ```c
     // clang-format off
@@ -99,7 +101,9 @@ status 2); the other files are still formatted.
 
 `--dry-run` changes nothing. For each unaligned table it prints a GCC-style
 `FILE:LINE:COLUMN: error: table should be aligned`, pointing at the table's header
-comment, and for each table aligny would leave unchanged the errors shown below.
+comment, with a note for each fix formatting would make
+(`src/a.c:31:13: note: formatting adds "," after "}"`), and for each table aligny would
+leave unchanged the errors shown below.
 `--verbose` (`-v`) adds one line per file:
 
 ```text

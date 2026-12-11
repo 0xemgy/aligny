@@ -7,148 +7,140 @@ nonconformant.c:14:1: error: table left unchanged: the header has 3 labels, the 
    14 | // a, b, c
       | ^
 nonconformant.c:14:1: note: labels: a, b, c; values of the first row (line 15): 1, 2
-nonconformant.c:22:8: error: table left unchanged: the row does not end with "},"
-   22 | { 3, 4 }
-      |        ^
-nonconformant.c:22:8: note: add "," after "}"
-nonconformant.c:29:1: error: table left unchanged: this row has no "[KEY] =", unlike the first row (line 28)
-   29 | { 3, 4 },
+nonconformant.c:22:1: error: table left unchanged: this row has no "[KEY] =", unlike the first row (line 21)
+   22 | { 3, 4 },
       | ^
-nonconformant.c:29:1: note: give every row a "[KEY] =", or none
-nonconformant.c:36:5: error: table left unchanged: this row has 1 value, the first row (line 35) has 2
-   36 | { 3 },
+nonconformant.c:22:1: note: give every row a "[KEY] =", or none
+nonconformant.c:29:5: error: table left unchanged: this row has 1 value, the first row (line 28) has 2
+   29 | { 3 },
       |     ^
-nonconformant.c:43:11: error: table left unchanged: column 2 has a list of 1 item here, but "{ .member = value }" in the first row (line 42)
-   43 | { "door", { 1u } },
+nonconformant.c:36:11: error: table left unchanged: column 2 has a list of 1 item here, but "{ .member = value }" in the first row (line 35)
+   36 | { "door", { 1u } },
       |           ^~~~~~
-nonconformant.c:50:11: error: table left unchanged: column 2 has a plain value here, but ".analog = " and a plain value in the first row (line 49)
-   50 | { "door", 1u },
+nonconformant.c:43:11: error: table left unchanged: column 2 has a plain value here, but ".analog = " and a plain value in the first row (line 42)
+   43 | { "door", 1u },
       |           ^~
-nonconformant.c:57:11: error: table left unchanged: column 2 has ".digital = " and a plain value here, but ".analog = " and a plain value in the first row (line 56)
-   57 | { "door", .digital = 1u },
+nonconformant.c:50:11: error: table left unchanged: column 2 has ".digital = " and a plain value here, but ".analog = " and a plain value in the first row (line 49)
+   50 | { "door", .digital = 1u },
       |           ^~~~~~~~~~~~~
-nonconformant.c:64:12: error: table left unchanged: column 2 has ".digital = " and a plain value here, but "{ .member = value }" in the first row (line 63)
-   64 | { "valve", .digital = 0u },
+nonconformant.c:57:12: error: table left unchanged: column 2 has ".digital = " and a plain value here, but "{ .member = value }" in the first row (line 56)
+   57 | { "valve", .digital = 0u },
       |            ^~~~~~~~~~~~~
-nonconformant.c:70:8: error: table left unchanged: value 2 is not supported: only one designated member per pair of braces, and no designators deeper inside
-   70 | { "a", { .x = 1, .y = 2 } },
+nonconformant.c:63:8: error: table left unchanged: value 2 is not supported: only one designated member per pair of braces, and no designators deeper inside
+   63 | { "a", { .x = 1, .y = 2 } },
       |        ^~~~~~~~~~~~~~~~~~
-nonconformant.c:77:16: error: table left unchanged: column 2 has a list of 1 item here, but a list of 2 items in the first row (line 76)
-   77 | { BAR((x), y), { 5 } },
+nonconformant.c:70:16: error: table left unchanged: column 2 has a list of 1 item here, but a list of 2 items in the first row (line 69)
+   70 | { BAR((x), y), { 5 } },
       |                ^~~~~
-nonconformant.c:83:6: error: table left unchanged: value 2 is not supported: an empty list item ("{}" or a trailing comma)
-   83 | { 1, {} },
+nonconformant.c:76:6: error: table left unchanged: value 2 is not supported: an empty list item ("{}" or a trailing comma)
+   76 | { 1, {} },
       |      ^~
+nonconformant.c:82:1: error: table left unchanged: the row's "{" is not closed on this line (rows must be single lines)
+   82 | { 1,
+      | ^
+nonconformant.c:82:1: note: join the row onto one line, or close what it leaves open (a bracket, string or comment)
+nonconformant.c:83:3: error: table left unchanged: neither a row "{ ... }," nor a header comment "// label, ..."
+   83 |   2 },
+      |   ^~~~
 nonconformant.c:89:1: error: table left unchanged: the row's "{" is not closed on this line (rows must be single lines)
-   89 | { 1,
+   89 | { "oops, 2 },
       | ^
 nonconformant.c:89:1: note: join the row onto one line, or close what it leaves open (a bracket, string or comment)
-nonconformant.c:90:3: error: table left unchanged: neither a row "{ ... }," nor a header comment "// label, ..."
-   90 |   2 },
-      |   ^~~~
-nonconformant.c:96:1: error: table left unchanged: the row's "{" is not closed on this line (rows must be single lines)
-   96 | { "oops, 2 },
-      | ^
-nonconformant.c:96:1: note: join the row onto one line, or close what it leaves open (a bracket, string or comment)
-nonconformant.c:101: error: table left unchanged: a blank line before the first row
-nonconformant.c:101: note: remove this blank line
-nonconformant.c:110: error: table left unchanged: a blank line before the first row
-nonconformant.c:110: note: remove this blank line
-nonconformant.c:120: error: table left unchanged: a blank line before "clang-format on"
-nonconformant.c:120: note: remove this blank line
-nonconformant.c:128:5: error: table left unchanged: this row has 1 value, the first row (line 126) has 2
-  128 | { 3 },
+nonconformant.c:97:5: error: table left unchanged: this row has 1 value, the first row (line 95) has 2
+   97 | { 3 },
       |     ^
-nonconformant.c:134:11: error: table left unchanged: only a "// ..." comment may follow a row
-  134 | { 1, 2 }, /* note */
-      |           ^~~~~~~~~~
-nonconformant.c:134:11: note: write it as a "// ..." comment
-nonconformant.c:140:11: error: table left unchanged: only a "// ..." comment may follow a row
-  140 | { 1, 2 }, { 3, 4 },
+nonconformant.c:103:11: error: table left unchanged: only a "// ..." comment may follow a row
+  103 | { 1, 2 }, /**< note */
+      |           ^~~~~~~~~~~~
+nonconformant.c:103:11: note: write it as a "// ..." comment
+nonconformant.c:109:11: error: table left unchanged: only a "// ..." comment may follow a row
+  109 | { 1, 2 }, { 3, 4 },
       |           ^~~~~~~~~
-nonconformant.c:146:7: error: table left unchanged: the row has an empty value ("{}" or a trailing comma)
-  146 | { 1, 2, },
-      |       ^
-nonconformant.c:146:7: note: remove the extra ","
-nonconformant.c:152:4: error: table left unchanged: the row has an empty value ("{}" or a trailing comma)
-  152 | { 1, , 3 },
+nonconformant.c:115:4: error: table left unchanged: the row has an empty value ("{}" or a trailing comma)
+  115 | { 1, , 3 },
       |    ^
-nonconformant.c:152:4: note: remove the extra ","
-nonconformant.c:158:11: error: table left unchanged: value 2 is not supported: a designator without a value
-  158 | { "temp", .analog = },
+nonconformant.c:115:4: note: remove the extra ","
+nonconformant.c:121:11: error: table left unchanged: value 2 is not supported: a designator without a value
+  121 | { "temp", .analog = },
       |           ^~~~~~~~~
-nonconformant.c:164:11: error: table left unchanged: value 2 is not supported: two designators in one cell
-  164 | { "temp", .a = .b = 1 },
+nonconformant.c:127:11: error: table left unchanged: value 2 is not supported: two designators in one cell
+  127 | { "temp", .a = .b = 1 },
       |           ^~~~~~~~~~~
-nonconformant.c:169:1: error: table left unchanged: the header has 3 labels, the rows need 2 or 4
-  169 | // a, x, y
+nonconformant.c:132:1: error: table left unchanged: the header has 3 labels, the rows need 2 or 4
+  132 | // a, x, y
       | ^
-nonconformant.c:169:1: note: labels: a, x, y; values of the first row (line 170): 1, { 2, 3, 4 }
-nonconformant.c:177:7: error: table left unchanged: the key is not followed by "= {"
-  177 | [B] = 1,
+nonconformant.c:132:1: note: labels: a, x, y; values of the first row (line 133): 1, { 2, 3, 4 }
+nonconformant.c:140:7: error: table left unchanged: the key is not followed by "= {"
+  140 | [B] = 1,
       |       ^
-nonconformant.c:181: info: no table in this region
-nonconformant.c:189:1: error: table left unchanged: neither a row "{ ... }," nor a header comment "// label, ..."
-  189 | static const int t[][2] = {
+nonconformant.c:144: info: no table in this region
+nonconformant.c:152:1: error: table left unchanged: neither a row "{ ... }," nor a header comment "// label, ..."
+  152 | static const int t[][2] = {
       | ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:192:1: error: table left unchanged: neither a row "{ ... }," nor a header comment "// label, ..."
-  192 | };
+nonconformant.c:155:1: error: table left unchanged: neither a row "{ ... }," nor a header comment "// label, ..."
+  155 | };
       | ^~
-nonconformant.c:197:7: error: table left unchanged: a header comment with an empty label (",," or a "," at the end)
-  197 | // a, , b
+nonconformant.c:160:7: error: table left unchanged: a header comment with an empty label (",," or a "," at the end)
+  160 | // a, , b
       |       ^
-nonconformant.c:197:7: note: remove the extra "," or add the missing label
-nonconformant.c:205:11: error: table left unchanged: no header line for .cfg.analog (or one for ".cfg")
-  205 | { "temp", .cfg.analog = { 0 }, 2 },
+nonconformant.c:160:7: note: remove the extra "," or add the missing label
+nonconformant.c:168:11: error: table left unchanged: no header line for .cfg.analog (or one for ".cfg")
+  168 | { "temp", .cfg.analog = { 0 }, 2 },
       |           ^~~~~~~~~~~~~~~~~~~
-nonconformant.c:212:1: error: table left unchanged: a second header line for .cfg.digital with different labels (line 210)
-  212 | // name, .cfg.digital port, prio
+nonconformant.c:175:1: error: table left unchanged: a second header line for .cfg.digital with different labels (line 173)
+  175 | // name, .cfg.digital port, prio
       | ^
-nonconformant.c:220:1: error: table left unchanged: this header line labels the other columns differently from the first one (line 218)
-  220 | // id, .cfg.digital pin, prio
+nonconformant.c:183:1: error: table left unchanged: this header line labels the other columns differently from the first one (line 181)
+  183 | // id, .cfg.digital pin, prio
       | ^
-nonconformant.c:227:25: error: table left unchanged: columns 2 and 3 both pick union members; only one column may
-  227 | { "door", .a.x = { 3 }, .b.y = { 1 } },
+nonconformant.c:190:25: error: table left unchanged: columns 2 and 3 both pick union members; only one column may
+  190 | { "door", .a.x = { 3 }, .b.y = { 1 } },
       |                         ^~~~~~~~~~~~
-nonconformant.c:235:10: error: table left unchanged: this row picks a member of .b, the first row (line 234) one of .a
-  235 | { "lid", .b.x = { 3 }, 1 },
+nonconformant.c:198:10: error: table left unchanged: this row picks a member of .b, the first row (line 197) one of .a
+  198 | { "lid", .b.x = { 3 }, 1 },
       |          ^~~~~~~~~~~~
-nonconformant.c:240:1: error: table left unchanged: this header line has 1 label for the items of .cfg.digital, its rows have 2 (as on line 241)
-  240 | // name, .cfg.digital pin, prio
+nonconformant.c:203:1: error: table left unchanged: this header line has 1 label for the items of .cfg.digital, its rows have 2 (as on line 204)
+  203 | // name, .cfg.digital pin, prio
       | ^
-nonconformant.c:248: error: table left unchanged: a blank line before the first row
-nonconformant.c:248: note: remove this blank line
-nonconformant.c:255:10: error: table left unchanged: label 2 should start with ".cfg.type" or ".cfg" above the union column, not "pin"
-  255 | // name, pin, prio
+nonconformant.c:210:10: error: table left unchanged: label 2 should start with ".cfg.type" or ".cfg" above the union column, not "pin"
+  210 | // name, pin, prio
       |          ^~~
-nonconformant.c:255:10: note: start it with ".cfg" for every type, e.g. ".cfg pin"
-nonconformant.c:263:11: error: table left unchanged: value 2 is not a supported union member: it needs braces, and its items must be plain values or ".member = { a, b }" with plain items
-  263 | { "door", .cfg.digital = { .pin = 3 }, 1 },
+nonconformant.c:210:10: note: start it with ".cfg" for every type, e.g. ".cfg pin"
+nonconformant.c:218:11: error: table left unchanged: value 2 is not a supported union member: it needs braces, and its items must be plain values or ".member = { a, b }" with plain items
+  218 | { "door", .cfg.digital = { .pin = 3 }, 1 },
       |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:268:1: error: table left unchanged: the header has 2 labels, too few for the columns
-  268 | // name, prio
+nonconformant.c:223:1: error: table left unchanged: the header has 2 labels, too few for the columns
+  223 | // name, prio
       | ^
-nonconformant.c:276:1: error: table left unchanged: a second header line, but no column picks a union member (".cfg.type = { ... }") in every row
-  276 | // a, b
+nonconformant.c:231:1: error: table left unchanged: a second header line, but no column picks a union member (".cfg.type = { ... }") in every row
+  231 | // a, b
       | ^
-nonconformant.c:276:1: note: remove this header line
-nonconformant.c:283:11: error: table left unchanged: value 2 is not a supported union member: it needs braces, and its items must be plain values or ".member = { a, b }" with plain items
-  283 | { "door", .cfg.logical = { .in = { .sub = { 1, 2 }, 3 } }, 1 },
+nonconformant.c:231:1: note: remove this header line
+nonconformant.c:238:11: error: table left unchanged: value 2 is not a supported union member: it needs braces, and its items must be plain values or ".member = { a, b }" with plain items
+  238 | { "door", .cfg.logical = { .in = { .sub = { 1, 2 }, 3 } }, 1 },
       |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:289:11: error: table left unchanged: value 2 is not a supported union member: it needs braces, and its items must be plain values or ".member = { a, b }" with plain items
-  289 | { "door", .cfg.logical = { [0] = { 1, 2 } }, 1 },
+nonconformant.c:244:11: error: table left unchanged: value 2 is not a supported union member: it needs braces, and its items must be plain values or ".member = { a, b }" with plain items
+  244 | { "door", .cfg.logical = { [0] = { 1, 2 } }, 1 },
       |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:296:10: error: table left unchanged: this row's nested structs differ from those of row 295 with the same labels
-  296 | { "lid", .cfg.logical = { 1, 2, 3 }, 2 },
+nonconformant.c:251:10: error: table left unchanged: this row's nested structs differ from those of row 250 with the same labels
+  251 | { "lid", .cfg.logical = { 1, 2, 3 }, 2 },
       |          ^~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:302:11: error: table left unchanged: value 2 is not supported: only one designated member per pair of braces, and no designators deeper inside
-  302 | { "door", .cfg = { .in = { 1, 2 }, 3 } },
+nonconformant.c:257:11: error: table left unchanged: value 2 is not supported: only one designated member per pair of braces, and no designators deeper inside
+  257 | { "door", .cfg = { .in = { 1, 2 }, 3 } },
       |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
-nonconformant.c:308:1: error: table left unchanged: a second "clang-format off" before "clang-format on"
-  308 | // clang-format off
+nonconformant.c:263:8: error: table left unchanged: label 1 ("key") labels the [KEY] column, which takes no label
+  263 |     // key, name, value
+      |        ^~~
+nonconformant.c:263:8: note: remove "key" and its comma
+nonconformant.c:272:8: error: table left unchanged: label 1 ("key") labels the [KEY] column, which takes no label
+  272 |     // key, .cfg pin, .get.digital
+      |        ^~~
+nonconformant.c:272:8: note: remove "key" and its comma
+nonconformant.c:280:1: error: table left unchanged: a second "clang-format off" before "clang-format on"
+  280 | // clang-format off
       | ^
-nonconformant.c:308:1: note: add "// clang-format on" before this line, or remove it
-nonconformant.c:314:1: error: table left unchanged: no "clang-format on" after this "clang-format off"
-  314 | // clang-format off
+nonconformant.c:280:1: note: add "// clang-format on" before this line, or remove it
+nonconformant.c:286:1: error: table left unchanged: no "clang-format on" after this "clang-format off"
+  286 | // clang-format off
       | ^
-nonconformant.c:314:1: note: add "// clang-format on" after the table
+nonconformant.c:286:1: note: add "// clang-format on" after the table
