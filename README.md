@@ -178,7 +178,7 @@ integration tests, coverage, ruff).
 uv sync
 uv run python -m unittest discover -s tests -v    # tests
 uv run coverage run -m unittest discover -s tests # tests with coverage, then:
-uv run coverage combine; uv run coverage report   # fails below 90 %
+uv run coverage combine; uv run coverage report   # fails below 100 %
 uv run ruff check                                 # lint
 uv run ruff format                                # format
 ```

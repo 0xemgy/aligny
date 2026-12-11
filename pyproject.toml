@@ -36,7 +36,7 @@ relative_files = true  # needed by python-coverage-comment-action in CI
 patch = ["subprocess"]  # also measure aligny when the tests run it as a separate process
 
 [tool.coverage.report]
-fail_under = 90  # currently about 94 %
+fail_under = 100
 show_missing = true
 exclude_also = ['if __name__ == "__main__":']
 

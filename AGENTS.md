@@ -225,7 +225,9 @@ uv run ruff check; uv run ruff format
   fix that works.
 - Tests with a real clang-format use `$env:ALIGNY_CLANG_FORMAT`, else the venv's
   clang-format (`dev` group, pinned in `uv.lock`), else PATH; they skip without one, or
-  fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage minimum is 90 %.
+  fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage must stay at 100 % (`fail_under`) on
+  every CI runner: code that only one platform reaches (`os.name`) is tested on both by
+  mocking.
 - clang-format quirk: with `AlignArrayOfStructures: Left`, versions 16 and 17 indent the
   markers of a table with 2+ rows by 2 instead of `IndentWidth`; 18+ use `IndentWidth`.
   The quirk test expects the indent per version.
