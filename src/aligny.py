@@ -1619,9 +1619,9 @@ def process_stdin(filename: str | None, clang_format: str | None, tab_width: int
 def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callable[[], Result]) -> int:
     """Run one input, print its progress line and its errors to stderr; return the exit code.
 
-    A table left unchanged is an error with the reason (D36, D37): a dry run always
-    reports it and exits with 1; formatting reports it only with --verbose and exits
-    with 0, so an editor still takes the formatted text.
+    A table left unchanged is always reported as an error with the reason (D36, D38);
+    a dry run then exits with 1, formatting with 0, so an editor still takes the
+    formatted text.
     ``progress`` is the ``Formatting [n/N] FILE`` prefix, printed with --verbose
     (``verbosity`` 1); ``-vv`` (2) also notes regions without a table.
     """
@@ -1638,8 +1638,7 @@ def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callab
         code = EXIT_UNALIGNED
     if verbosity:
         print(f"{progress} ... {status_text(code, tables, dry_run)}", file=sys.stderr)
-    shown = result.skipped if verbosity > 1 else unchanged if verbosity or dry_run else []
-    for region in shown:
+    for region in result.skipped if verbosity > 1 else unchanged:
         for line in describe_skipped(name, region):
             print(line, file=sys.stderr)
     if result.code == EXIT_UNALIGNED:
@@ -1759,9 +1758,9 @@ def build_parser() -> argparse.ArgumentParser:
             "write standard output."
         ),
         epilog=(
-            "--dry-run, and formatting with --verbose, report every table left unchanged as "
+            "Every table left unchanged is reported as "
             '"FILE:LINE:COL: error: table left unchanged: REASON" with the line and a hint '
-            "(up to 5 per table). "
+            "(up to 5 per table); formatting still exits with 0. "
             "exit status: 0 success, 1 --dry-run found unaligned tables or tables left "
             "unchanged, 2 usage, file or clang-format error"
         ),
