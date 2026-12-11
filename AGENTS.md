@@ -79,8 +79,7 @@ repeated headers come out like the first.
   `=` and `]=` that goes on a tab stop uses `stop_after(x)`, the first stop *after* the
   end of the widest text, so a value ending one column before a stop skips that stop:
   `100000  ,` not `100000,`, `22    },` not `22},`, `[LAST_INDEX]    =` not
-  `[LAST_INDEX]=`. This replaced an earlier rule that let them touch. Exactly one
-  space after every comma.
+  `[LAST_INDEX]=`. Exactly one space after every comma.
 - Nested lists `{ a, b }` use no tab stops: one space inside each brace, each item padded
   to the widest item in its position.
 - Designated rows: `=` on the first tab stop after the widest `[KEY]`, exactly one space
