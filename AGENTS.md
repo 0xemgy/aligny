@@ -123,6 +123,11 @@ repeated headers come out like the first.
 - FILE arguments are formatted in place (there is no `-i`); `--stdin` reads stdin and
   writes stdout (editor integration). Wildcards are expanded by aligny itself, because
   PowerShell and cmd do not.
+- `--files LIST` (D26) reads FILE names one per line, like clang-format's `--files`:
+  relative to the working directory, after the FILE arguments. Unlike clang-format (D27),
+  blank lines are skipped, wildcards are expanded, a name listed twice is formatted
+  once, every repeated `--files` is read (clang-format keeps the last), and a missing
+  list is an error (clang-format silently reads stdin instead).
 - `--dry-run` writes nothing and prints one `FILE:LINE:COL: error: table should be
   aligned` per unaligned table, at its header line. It cannot be combined with
   `--clang-format`.

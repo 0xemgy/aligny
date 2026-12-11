@@ -1644,6 +1644,25 @@ def expand_files(names: list[str]) -> tuple[list[Path], list[str]]:
     return files, unmatched
 
 
+def read_file_list(name: str) -> list[str]:
+    """The FILE names in a ``--files`` list: one per line, as clang-format's ``--files``.
+
+    Names are taken as written (relative ones from the working directory); line endings
+    are dropped and blank lines skipped. The list is UTF-8, or UTF-16 with a byte order
+    mark, as Windows PowerShell's ``>`` writes it.
+    """
+    path = Path(name)
+    try:
+        data = path.read_bytes()
+    except OSError as exc:
+        raise FormatError(f"cannot read file list {path.resolve()}: {exc.strerror or exc}") from exc
+    try:
+        text = data.decode("utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise FormatError(f"file list {path.resolve()} is not UTF-8 or UTF-16: {exc.reason}") from exc
+    return [line.removesuffix("\r") for line in text.split("\n") if line.strip()]
+
+
 def positive_int(value: str) -> int:
     number = int(value)
     if number < 1:
@@ -1670,6 +1689,15 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="*",
         metavar="FILE",
         help="file to format in place; wildcards such as src/*.c or src/**/*.h are expanded",
+    )
+    parser.add_argument(
+        "--files",
+        action="append",
+        dest="file_lists",
+        metavar="LIST",
+        help="also format the files named in LIST, one per line (as clang-format --files); "
+        "relative names are taken from the working directory, wildcards are expanded, "
+        "blank lines are skipped; may be given more than once",
     )
     parser.add_argument(
         "--stdin",
@@ -1737,8 +1765,15 @@ def run(args: argparse.Namespace) -> int:
             lambda: process_stdin(args.assume_filename, clang_format, args.tab_width, args.dry_run),
         )
 
-    files, unmatched = expand_files(args.files)
+    names = list(args.files)
     status = EXIT_OK
+    for list_name in args.file_lists or []:
+        try:
+            names += read_file_list(list_name)
+        except FormatError as exc:
+            error(exc)
+            status = EXIT_ERROR
+    files, unmatched = expand_files(names)
     for pattern in unmatched:
         error(f"no file matches: {pattern}")
         status = EXIT_ERROR
@@ -1762,14 +1797,14 @@ def main(argv: list[str] | None = None) -> int:
             "--dry-run checks only the table alignment; drop --clang-format "
             "(use clang-format --dry-run for the rest)"
         )
-    if args.stdin and args.files:
-        parser.error("--stdin reads standard input; do not pass FILE as well")
+    if args.stdin and (args.files or args.file_lists):
+        parser.error("--stdin reads standard input; do not pass FILE or --files as well")
     if args.assume_filename is not None and not args.stdin:
         parser.error("--assume-filename is for --stdin; clang-format is told each FILE's name anyway")
     if args.assume_filename == "":
         parser.error("--assume-filename needs a file name")
-    if not args.stdin and not args.files:
-        parser.error("no FILE given: pass FILE, or --stdin to read standard input")
+    if not args.stdin and not args.files and not args.file_lists:
+        parser.error("no FILE given: pass FILE, --files LIST, or --stdin to read standard input")
     if args.stdin and sys.stdin.isatty():
         parser.error("--stdin, but stdin is a terminal: pipe the source into aligny")
     try:

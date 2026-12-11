@@ -79,6 +79,7 @@ struct. `aligny --help` lists the options.
 ```powershell
 aligny --verbose src/a.c src/b.h                          # align in place
 aligny "src/**/*.c" src/*.h                               # wildcards, also in PowerShell
+aligny --files files.txt                                  # the files named in a list
 aligny --clang-format tools/clang-format.exe src/a.c      # clang-format, then align
 aligny --dry-run src/*.c                                  # check only
 Get-Content src/a.c -Raw | aligny --stdin                 # stdin to stdout
@@ -87,6 +88,14 @@ Get-Content src/a.c -Raw | aligny --stdin --assume-filename src/a.c --clang-form
 
 `aligny` is the installed command (`uv tool install .` in this repository); without
 installing, run `python path/to/aligny.py` with the same arguments.
+
+`--files LIST` reads more FILEs from a text file, one per line, like clang-format's
+`--files`, so one list can drive both tools and long lists stay off the command line.
+Relative names are taken from the working directory, not from the list's folder;
+wildcards are expanded, blank lines skipped, and FILE arguments come first. The list may
+be UTF-8 or UTF-16 with a byte order mark (what `>` writes in Windows PowerShell 5), and
+`--files` may be given more than once. A list that cannot be read is an error (exit
+status 2); the other files are still formatted.
 
 `--dry-run` changes nothing. For each unaligned table it prints a GCC-style
 `FILE:LINE:COLUMN: error: table should be aligned`, pointing at the table's header
