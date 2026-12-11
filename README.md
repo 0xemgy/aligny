@@ -31,8 +31,8 @@ blank lines before the first row or after the last one are removed, a missing `,
 a row's `}` is added, an extra `,` before it or at the end of the header is removed, and
 a `/* ... */` comment after a row becomes `// ...`. Cells may be nested lists `{ a, b }`, nested designators
 `{ .member = value }`, or carry a designator `.member = value` that is the same in every
-row of the column. The header has one label per column, or one per nested-list item;
-then braced cells are laid out like rows, with their items on tab stops:
+row of the column. The header has one label per column, or one per nested-list item
+(the `[KEY]` of designated rows takes no label); then braced cells are laid out like rows, with their items on tab stops:
 
 ```c
     // clang-format off

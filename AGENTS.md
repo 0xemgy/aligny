@@ -27,9 +27,11 @@ A region holds exactly one table: a `// label, label, ...` header, then single-l
 that all end with `,` (optionally followed by a `// ...` comment), all positional
 `{ ... },` or all designated `[KEY] = { ... },`, with the same number of columns.
 The header has one label per column, or one label per item of every nested-list column
-(all or nothing); designated tables may have one extra leading label for the key. When
-"key + one per column" and "one per item" give the same count, the key reading wins
-(it was there first). Blank (or whitespace-only) lines are allowed between two rows only
+(all or nothing). The `[KEY]` of designated rows takes no label (D39; replacing the
+old extra key label, which made "key + one per column" and "one per item" ambiguous
+when both gave the same count). A header that would fit without its first label gets
+the error `label 1 ("key") labels the [KEY] column, which takes no label`, with the
+hint to remove it. Blank (or whitespace-only) lines are allowed between two rows only
 (union tables: also around repeated headers, see below); they are kept, emptied to their
 line ending, and the rows around them form one table.
 Multi-line rows, `{}`, `{ 1, , 2 }`, `,,` in a header, code after a row, declarations
@@ -60,7 +62,7 @@ Union column (type punning; decided with the user as D3–D10): exactly one colu
 holds `.cfg.type = { a, b }` in every row, the same `.cfg`, the type free per row, the
 items a nested list. Such a table may have several header lines: the first line is
 one, the others anywhere between rows, repeats allowed. Every header line is complete
-(D5) and all of them have the same labels for the other columns and the key (D8), and
+(D5) and all of them have the same labels for the other columns (D8), and
 for the union a first label `.cfg.type first_item` (one type) or `.cfg first_item`
 (every type without a header of its own, D3; rows always name their type). A type
 with two different headers and a row whose type has no header (D4) or whose item
