@@ -51,7 +51,7 @@ DEFAULT_TAB_WIDTH = 4
 ENCODING = "utf-8"
 
 EXIT_OK = 0
-EXIT_UNALIGNED = 1  # --dry-run found tables that are not aligned
+EXIT_UNALIGNED = 1  # --dry-run found unaligned tables, or --verbose tables left unchanged
 EXIT_ERROR = 2  # usage, file or clang-format errors
 GLOB_CHARS = frozenset("*?[")
 
@@ -1382,10 +1382,22 @@ def align_regions(
 
 
 def holds_table(region: list[str]) -> bool:
-    """Whether a region left unchanged looks like a table, and so gets detailed notes:
-    a line of it starts like a row, with "{" or "[KEY]" (D21, D24). Comments do not
-    count, so code with a comment gets only a short note."""
-    return any(line.lstrip().startswith(("{", "[")) for line in region)
+    """Whether a region left unchanged looks like a table, and so gets detailed errors:
+    a line of it starts like a row, with "{" or "[KEY]" (D21, D24, D33). Comments do not
+    count, so code with a comment gets only a short info line, and neither does a designated
+    value that is not braced, ``[KEY] = 5,``: an array of plain values is no table."""
+    return any(starts_like_row(line.strip()) for line in region)
+
+
+def starts_like_row(text: str) -> bool:
+    """``{ ...`` or ``[KEY] ...``, but not ``[KEY] = value`` without "{" after "="."""
+    if text.startswith("{"):
+        return True
+    if not text.startswith("["):
+        return False
+    end = find_closing(text)
+    rest = "" if end is None else text[end + 1 :].lstrip()
+    return not rest.startswith("=") or rest[1:].lstrip().startswith("{")
 
 
 def skipped_region(problems: list[Problem], lines: list[str], tab_width: int) -> Skipped:
@@ -1552,26 +1564,30 @@ def process_stdin(filename: str | None, clang_format: str | None, tab_width: int
     return result
 
 
-def report(name: str, progress: str | None, dry_run: bool, step: Callable[[], Result]) -> int:
+def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callable[[], Result]) -> int:
     """Run one input, print its progress line and its errors to stderr; return the exit code.
 
-    ``progress`` is the ``Formatting [n/N] FILE`` prefix for --verbose, or None; with
-    it, every region left unchanged gets a note with the reason.
+    ``progress`` is the ``Formatting [n/N] FILE`` prefix, printed with --verbose
+    (``verbosity`` 1), which also reports every table left unchanged as an error with
+    the reason and exits with 1 then; ``-vv`` (2) also notes regions without a table.
     """
     try:
         result = step()
     except FormatError as exc:
-        if progress:
+        if verbosity:
             print(f"{progress} ... ERROR", file=sys.stderr)
         error(exc)
         return EXIT_ERROR
     code, tables = result.code, result.tables
-    if progress:
+    if verbosity:
+        unchanged = [region for region in result.skipped if region.problems]
+        if unchanged:
+            code = EXIT_UNALIGNED
         print(f"{progress} ... {status_text(code, tables, dry_run)}", file=sys.stderr)
-        for region in result.skipped:
+        for region in result.skipped if verbosity > 1 else unchanged:
             for line in describe_skipped(name, region):
                 print(line, file=sys.stderr)
-    if code == EXIT_UNALIGNED:
+    if result.code == EXIT_UNALIGNED:
         for table in tables:
             if table.changed:
                 print(f"{name}:{table.line}:{table.column}: error: table should be aligned", file=sys.stderr)
@@ -1580,18 +1596,20 @@ def report(name: str, progress: str | None, dry_run: bool, step: Callable[[], Re
 
 
 def describe_skipped(name: str, region: Skipped) -> list[str]:
-    """The --verbose notes for a region left unchanged: per problem (at most
-    MAX_PROBLEMS) its place and reason, the line with the place marked, and a hint."""
+    """The --verbose messages for a region left unchanged, in gcc's levels (D28-D30):
+    per problem (at most MAX_PROBLEMS) an error with its place and reason, the line with
+    the place marked, and the hint as a note, which belongs to the error before it.
+    A region without a table gets one info line (shown with -vv only)."""
     if not region.problems:
-        return [f"{name}:{region.line}: note: {region.reason}"]
+        return [f"{name}:{region.line}: info: {region.reason}"]
     lines = []
     for problem in region.problems[:MAX_PROBLEMS]:
         place = f"{name}:{problem.line}" + ("" if problem.column is None else f":{problem.column + 1}")
-        lines.append(f"{place}: note: table left unchanged: {problem.reason}")
+        lines.append(f"{place}: error: table left unchanged: {problem.reason}")
         if problem.column is not None:
             lines += excerpt(problem)
         if problem.hint:
-            lines.append(f"{place}: hint: {problem.hint}")
+            lines.append(f"{place}: note: {problem.hint}")
     rest = region.problems[MAX_PROBLEMS:]
     if rest:
         lines.append(
@@ -1680,7 +1698,8 @@ def build_parser() -> argparse.ArgumentParser:
             "write standard output."
         ),
         epilog=(
-            "exit status: 0 success, 1 --dry-run found unaligned tables, 2 usage, file or clang-format error"
+            "exit status: 0 success, 1 --dry-run found unaligned tables or --verbose found "
+            "tables left unchanged, 2 usage, file or clang-format error"
         ),
     )
     parser.add_argument("--version", action="version", version=f"%(prog)s version {__version__}")
@@ -1713,13 +1732,16 @@ def build_parser() -> argparse.ArgumentParser:
         "line and exit with 1 if there is any",
     )
     parser.add_argument(
+        "-v",
         "--verbose",
-        action="store_true",
+        action="count",
+        default=0,
         help='print "Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
         '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
-        '"SKIPPED (0 tables found)" or "ERROR", and for each region left unchanged '
-        '"FILE:LINE:COL: note: table left unchanged: REASON" with the line and a hint '
-        '(up to 5 per table), or "FILE:LINE: note: no table in this region"',
+        '"SKIPPED (0 tables found)" or "ERROR", and for each table left unchanged '
+        '"FILE:LINE:COL: error: table left unchanged: REASON" with the line and a hint '
+        "(up to 5 per table), then exit with 1; give it twice (-vv) to also note "
+        '"FILE:LINE: info: no table in this region"',
     )
     parser.add_argument(
         "--tab-width",
@@ -1757,10 +1779,10 @@ def run(args: argparse.Namespace) -> int:
 
     if args.stdin:
         name = args.assume_filename or "<stdin>"
-        progress = f"Formatting [1/1] {name}" if args.verbose else None
         return report(
             name,
-            progress,
+            f"Formatting [1/1] {name}",
+            args.verbose,
             args.dry_run,
             lambda: process_stdin(args.assume_filename, clang_format, args.tab_width, args.dry_run),
         )
@@ -1778,10 +1800,10 @@ def run(args: argparse.Namespace) -> int:
         error(f"no file matches: {pattern}")
         status = EXIT_ERROR
     for number, path in enumerate(files, 1):
-        progress = f"Formatting [{number}/{len(files)}] {path}" if args.verbose else None
         code = report(
             str(path),
-            progress,
+            f"Formatting [{number}/{len(files)}] {path}",
+            args.verbose,
             args.dry_run,
             lambda path=path: process_file(path, clang_format, args.tab_width, args.dry_run),
         )
