@@ -2,10 +2,10 @@
 
 [Full report](https://htmlpreview.github.io/?https://github.com/0xemgy/aligny/blob/python-coverage-comment-action-data/htmlcov/index.html)
 
-| Name          |    Stmts |     Miss |   Branch |   BrPart |   Cover |   Missing |
-|-------------- | -------: | -------: | -------: | -------: | ------: | --------: |
-| src/aligny.py |     1085 |       13 |      376 |        7 |     99% |215, 368, 531, 1047-\>1046, 1482-1483, 1504, 1523-1524, 1529, 1586-1587, 1597-1598, 1642-\>1641 |
-| **TOTAL**     | **1085** |   **13** |  **376** |    **7** | **99%** |           |
+| Name          |    Stmts |     Miss |   Branch |   BrPart |    Cover |   Missing |
+|-------------- | -------: | -------: | -------: | -------: | -------: | --------: |
+| src/aligny.py |     1081 |        0 |      376 |        0 |     100% |           |
+| **TOTAL**     | **1081** |    **0** |  **376** |    **0** | **100%** |           |
 
 
 ## Setup coverage badge
