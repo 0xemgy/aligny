@@ -145,7 +145,10 @@ repeated headers come out like the first.
   `--clang-format`.
 - `--verbose` (`-v`, counted: `-vv` is level 2, D32) prints `Formatting [n/N] FILE ...
   STATUS` with `OK (x tables found, y aligned)`, `SKIPPED (0 tables found)` or
-  `ERROR (...)`; no aligned count in dry runs.
+  `ERROR (...)`; no aligned count in dry runs. Before them it prints `Aligny-formatting N
+  files` (D40), like clang-format's `Clang-formatting N files`, but also for FILE
+  arguments, not only `--files`, and never with `--stdin`; N counts the files actually
+  formatted (clang-format 23 says 3 for a list of two names).
 - Tables left unchanged are errors, always reported, also without `--verbose` (D36,
   D38; replacing D17/D23/D31, and D37, which had formatting stay silent like
   clang-format). A dry run is a check, so it then exits with 1; formatting exits with 0,
@@ -222,7 +225,9 @@ uv run ruff check; uv run ruff format
   fix that works.
 - Tests with a real clang-format use `$env:ALIGNY_CLANG_FORMAT`, else the venv's
   clang-format (`dev` group, pinned in `uv.lock`), else PATH; they skip without one, or
-  fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage minimum is 90 %.
+  fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage must stay at 100 % (`fail_under`) on
+  every CI runner: code that only one platform reaches (`os.name`) is tested on both by
+  mocking.
 - clang-format quirk: with `AlignArrayOfStructures: Left`, versions 16 and 17 indent the
   markers of a table with 2+ rows by 2 instead of `IndentWidth`; 18+ use `IndentWidth`.
   The quirk test expects the indent per version.

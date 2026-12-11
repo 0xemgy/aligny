@@ -210,10 +210,6 @@ class NotConformant(Exception):
     def reason(self) -> str:
         return self.problems[0].reason
 
-    @property
-    def line(self) -> int:
-        return self.problems[0].line
-
 
 class NoUnionColumn(NotConformant):
     """The union reading found no union column. The reason is "", or what is wrong with a
@@ -362,13 +358,10 @@ def value_span(row: Row, k: int) -> tuple[int, int]:
 
 def label_spans(content: str) -> list[tuple[int, int]]:
     """Where each label of a header comment starts in ``content``, and how long it is; an
-    empty label at the comma (or line end) after it."""
-    match = HEADER_RE.match(content)
-    if match is None:
-        return []
+    empty label at the comma (or line end) after it. ``content`` is a header line."""
+    index = content.index("//") + len("//")
     spans = []
-    index = match.start(1)
-    for piece in match[1].split(","):
+    for piece in content[index:].split(","):
         label = piece.strip()
         start = index + len(piece) - len(piece.lstrip()) if label else index + len(piece)
         spans.append((start, len(label)))
@@ -1795,7 +1788,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--verbose",
         action="count",
         default=0,
-        help='print "Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
+        help='print "Aligny-formatting N files" first (not with --stdin), then '
+        '"Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
         '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
         '"SKIPPED (0 tables found)" or "ERROR"; give it twice (-vv) to also note '
         '"FILE:LINE: info: no table in this region"',
@@ -1856,6 +1850,8 @@ def run(args: argparse.Namespace) -> int:
     for pattern in unmatched:
         error(f"no file matches: {pattern}")
         status = EXIT_ERROR
+    if args.verbose and files:
+        print(f"Aligny-formatting {plural(len(files), 'file')}", file=sys.stderr)  # D40
     for number, path in enumerate(files, 1):
         code = report(
             str(path),

@@ -104,9 +104,11 @@ status 2); the other files are still formatted.
 comment, with a note for each fix formatting would make
 (`src/a.c:31:13: note: formatting adds "," after "}"`), and for each table aligny would
 leave unchanged the errors shown below.
-`--verbose` (`-v`) adds one line per file:
+`--verbose` (`-v`) adds a line with the number of files, like clang-format's for
+`--files` (not with `--stdin`), and one line per file:
 
 ```text
+Aligny-formatting 3 files
 Formatting [1/3] src/a.c ... ERROR (2 tables found)
 src/a.c:29:3: error: table should be aligned
 Formatting [2/3] src/b.c ... OK (1 table found)
@@ -176,7 +178,7 @@ integration tests, coverage, ruff).
 uv sync
 uv run python -m unittest discover -s tests -v    # tests
 uv run coverage run -m unittest discover -s tests # tests with coverage, then:
-uv run coverage combine; uv run coverage report   # fails below 90 %
+uv run coverage combine; uv run coverage report   # fails below 100 %
 uv run ruff check                                 # lint
 uv run ruff format                                # format
 ```
