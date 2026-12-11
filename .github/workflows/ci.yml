@@ -45,7 +45,8 @@ jobs:
 
   # Coverage comment on pull requests and the README badge, without an external service.
   # On pushes to main the action stores the badge in the python-coverage-comment-action-data
-  # branch; pull requests from forks are tested but get no comment (their token is read-only).
+  # branch. Pull requests from forks get a read-only token: the action then writes the
+  # comment to a file, uploaded here and posted by coverage-comment.yml.
   coverage:
     runs-on: ubuntu-latest
     permissions:
@@ -64,8 +65,15 @@ jobs:
         env:
           ALIGNY_REQUIRE_CLANG_FORMAT: "1"
       - run: uv run coverage combine
-      - uses: py-cov-action/python-coverage-comment-action@v4.7
+      - id: coverage_comment
+        uses: py-cov-action/python-coverage-comment-action@v4.7
         with:
           GITHUB_TOKEN: ${{ github.token }}
           MINIMUM_GREEN: 100  # same as fail_under in pyproject.toml
           MINIMUM_ORANGE: 90
+      - name: Store the comment for coverage-comment.yml (pull requests from forks)
+        if: steps.coverage_comment.outputs.COMMENT_FILE_WRITTEN == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: python-coverage-comment-action
+          path: python-coverage-comment-action.txt
