@@ -170,10 +170,18 @@ int untouched_outside[] = {1,2,  3};
 { 1, { 2, 3, 4 } },
 // clang-format on
 
-/* Scalar designated value instead of braces. */
+/* Scalar designated value instead of braces in a table. */
+// clang-format off
+// a
+[A] = { 0 },
+[B] = 1,
+// clang-format on
+
+/* Array of scalar designated values: no table (D24). */
 // clang-format off
 // a
 [A] = 1,
+[B] = 2,
 // clang-format on
 
 /* Declaration inside the region. */

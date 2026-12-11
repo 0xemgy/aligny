@@ -130,25 +130,33 @@ repeated headers come out like the first.
 - `--dry-run` writes nothing and prints one `FILE:LINE:COL: error: table should be
   aligned` per unaligned table, at its header line. It cannot be combined with
   `--clang-format`.
-- `--verbose` prints `Formatting [n/N] FILE ... STATUS` with `OK (x tables found, y
-  aligned)`, `SKIPPED (0 tables found)` or `ERROR (...)`; no aligned count in dry runs.
-  It also notes every region left unchanged (D17: only with `--verbose`, also in dry
-  runs; never without it, so the on-save run stays quiet, D23):
-  - A region that looks like a table gets, per problem, `FILE:LINE:COL: note: table left
-    unchanged: REASON`, then the line with a clang-style `^~~~` marker (D19; columns
-    count tabs like the editor, lines over 100 characters are cut around the column
-    with `...`), then `FILE:LINE:COL: hint: HINT` where the fix is mechanical (D20).
-    Problems without a column (blank lines) have no `:COL` and no excerpt. Reasons
-    that compare with another line name it: `the first row (line 35)`.
+- `--verbose` (`-v`, counted: `-vv` is level 2, D32) prints `Formatting [n/N] FILE ...
+  STATUS` with `OK (x tables found, y aligned)`, `SKIPPED (0 tables found)` or
+  `ERROR (...)`; no aligned count in dry runs. It also reports every table left
+  unchanged (D17: only with `--verbose`, also in dry runs; never without it, so the
+  on-save run stays quiet, D23). The levels follow gcc, because editors group by them:
+  CMake Tools' gcc parser (VS Code) attaches every `note:` to the diagnostic before it,
+  makes `warning:`/`error:` problems of their own, `info:`/`remark:` Information, and
+  drops other words (the old `hint:`). So nothing standalone may be a `note:`.
+  - A region that looks like a table gets, per problem, `FILE:LINE:COL: error: table
+    left unchanged: REASON` (D28), then the line with a clang-style `^~~~` marker (D19;
+    columns count tabs like the editor, lines over 100 characters are cut around the
+    column with `...`), then `FILE:LINE:COL: note: HINT` where the fix is mechanical
+    (D20, D29). Problems without a column (blank lines) have no `:COL` and no excerpt.
+    Reasons that compare with another line name it: `the first row (line 35)`.
+    Any such error makes the run exit with 1 (D31; the status line then says `ERROR`).
   - Row-level problems (a line that is neither row nor header, value count, mixed
     `[KEY] =`, unsupported or differently shaped cells, union member problems) are
-    collected for every row; at most 5 per table are shown, then `N more problems in
-    this table not shown` (D22). Other problems stop at the first.
-  - A region that does not look like a table gets only `FILE:LINE: note: no table in
-    this region` at its `off` marker (D21). "Looks like a table" means a line of it
-    starts like a row, with `{` or `[` (`holds_table`, D24); comments do not count, so
-    code with a `// ...` comment stays a short note, while a table with broken rows
-    still gets the details. Marker problems (nested `off`, missing `on`) always do.
+    collected for every row; at most 5 per table are shown, then the note `N more
+    problems in this table not shown` (D22). Other problems stop at the first.
+  - A region that does not look like a table gets only `FILE:LINE: info: no table in
+    this region` at its `off` marker (D21), and only with `-vv` (D30); it is no error.
+    "Looks like a table" means a line of it starts like a row, with `{` or `[KEY]`
+    (`holds_table`, D24), but `[KEY] = value` without `{` does not count: an array of
+    plain values is no table (D33). Comments do not count either, so code with a
+    `// ...` comment stays a short info line, while a table with broken rows (also a
+    single `[KEY] = 5,` row among braced ones) still gets the details. Marker problems
+    (nested `off`, missing `on`) always do.
   Parsing raises `NotConformant` with a list of `Problem`s (reason, 1-based file line,
   0-based column, span, hint) instead of returning None; `parse_row` returns a `Problem`
   (cheap on the hot path). Columns and excerpts are computed only when a region fails
@@ -157,8 +165,10 @@ repeated headers come out like the first.
   over the plain reading's only if the union reading found a union column, or a header
   label names a column's union (`.cfg.type x`).
 - All diagnostics and status lines go to stderr; stdout carries only `--stdin` output.
-- Exit codes: 0 success, 1 unaligned tables in a dry run, 2 usage, file or clang-format
-  errors (2 wins over 1; other files are still processed).
+- Exit codes: 0 success, 1 unaligned tables in a dry run or, with `--verbose`, tables
+  left unchanged (D31), 2 usage, file or clang-format errors (2 wins over 1; other files
+  are still processed). Without `--verbose` a table left unchanged never changes the exit
+  code: the editor's formatter would drop the output on a non-zero exit.
 - `--clang-format EXE` is resolved relative to the working directory, bare names also on
   PATH; on Windows it must have a PATHEXT suffix. clang-format reads stdin and gets
   `--assume-filename=NAME`: the FILE's path as given, or with `--stdin` the
@@ -186,10 +196,10 @@ uv run ruff check; uv run ruff format
   swallows the rest of the file: insert new cases before `/* Nested "off" marker`, never
   append them, or they pass trivially. Check that each new case is rejected for the
   reason it is meant to test (`--verbose` prints it).
-- `tests/data/nonconformant_notes.txt` is the `--verbose` output for `nonconformant.c`,
+- `tests/data/nonconformant_notes.txt` is the `-vv` output for `nonconformant.c`,
   run from `tests/data`. After a change to reasons, hints or line numbers (new cases
   shift them), regenerate it from the repository root with
-  `cd tests/data; uv run python ../../src/aligny.py -n --verbose nonconformant.c 2> nonconformant_notes.txt; cd ../..`
+  `cd tests/data; uv run python ../../src/aligny.py -n -vv nonconformant.c 2> nonconformant_notes.txt; cd ../..`
   and review the diff case by case: each caret on the character at fault, each hint a
   fix that works.
 - Tests with a real clang-format use `$env:ALIGNY_CLANG_FORMAT`, else the venv's

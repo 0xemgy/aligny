@@ -29,6 +29,7 @@ from aligny import (
     resolve_executable,
     row_layout,
     split_braced,
+    starts_like_row,
     stop_after,
     tab_stop,
 )
@@ -39,7 +40,7 @@ DATA = HERE / "data"
 CONFORMANT_INPUT = DATA / "conformant_input.c"
 CONFORMANT_EXPECTED = DATA / "conformant_expected.c"
 NONCONFORMANT = DATA / "nonconformant.c"
-NONCONFORMANT_NOTES = DATA / "nonconformant_notes.txt"  # --verbose output for NONCONFORMANT
+NONCONFORMANT_NOTES = DATA / "nonconformant_notes.txt"  # -vv output for NONCONFORMANT
 STYLE_DIR = DATA / "clang_format"  # holds the project .clang-format used by the clang-format test
 
 
@@ -170,8 +171,9 @@ class ReasonTests(unittest.TestCase):
 
     def test_notes_for_every_nonconformant_case(self) -> None:
         # Regenerate after an intended change and review the diff case by case (AGENTS.md).
-        command = [sys.executable, str(SCRIPT), "-n", "--verbose", NONCONFORMANT.name]
-        result = subprocess.run(command, cwd=DATA, capture_output=True, check=True)
+        command = [sys.executable, str(SCRIPT), "-n", "-vv", NONCONFORMANT.name]
+        result = subprocess.run(command, cwd=DATA, capture_output=True)
+        self.assertEqual(result.returncode, 1)  # tables left unchanged are errors (D31)
         notes = result.stderr.decode().replace("\r\n", "\n")
         self.assertEqual(notes, read(NONCONFORMANT_NOTES).replace("\r\n", "\n"))
 
@@ -181,7 +183,7 @@ class ReasonTests(unittest.TestCase):
         [region] = align_regions(source)[2]
         self.assertEqual([problem.line for problem in region.problems], list(range(4, 11)))
         notes = describe_skipped("t.c", region)
-        self.assertEqual(sum(": note: table left unchanged:" in note for note in notes), 5)
+        self.assertEqual(sum(": error: table left unchanged:" in note for note in notes), 5)
         self.assertEqual(notes[-1], "t.c:9: note: 2 more problems in this table not shown")
 
     def test_columns_count_tabs_like_the_editor(self) -> None:
@@ -204,13 +206,24 @@ class ReasonTests(unittest.TestCase):
         self.assertEqual([line[start : start + 3] for start in starts], ['"a,', "/* ", "f(1"])
         self.assertEqual(line[row_layout(line)[1]], "}")
 
-    def test_regions_without_a_table_get_a_short_note(self) -> None:
+    def test_regions_without_a_table_get_a_short_info_line(self) -> None:
         # D24: a comment does not make a region look like a table, a line starting like a row does
         source = "x;\n// clang-format off\n// keep the order\n#define A 1\n// clang-format on\n"
         [region] = align_regions(source)[2]
-        self.assertEqual(describe_skipped("t.c", region), ["t.c:2: note: no table in this region"])
-        source = "// clang-format off\n// a\n[0] = 1,\n// clang-format on\n"
-        self.assertEqual(align_regions(source)[2][0].reason, 'the key is not followed by "= {"')
+        self.assertEqual(describe_skipped("t.c", region), ["t.c:2: info: no table in this region"])
+        # an array of plain designated values is no table, but a table may hold a bad row
+        plain = "// clang-format off\n// a\n[0] = 1,\n[1] = 2,\n// clang-format on\n"
+        self.assertEqual(self.skipped(plain), [(1, "no table in this region")])
+        table = "// clang-format off\n// a\n[0] = { 1 },\n[1] = 2,\n// clang-format on\n"
+        self.assertEqual(self.skipped(table), [(4, 'the key is not followed by "= {"')])
+
+    def test_lines_that_start_like_a_row(self) -> None:
+        for text in ("{ 1 },", "{", "[K] = { 1 },", "[K]={1},", "[K] { 1 },", "[K = { 1 },", "[A[1]] = {"):
+            with self.subTest(text=text):
+                self.assertTrue(starts_like_row(text))
+        for text in ("[K] = 1,", "[A[1]] = x,", "[K] =", "// { 1 },", "x = { 1 },"):
+            with self.subTest(text=text):
+                self.assertFalse(starts_like_row(text))
 
     def test_markers_without_a_region(self) -> None:
         self.assertEqual(
@@ -632,20 +645,39 @@ class DryRunAndVerboseTests(unittest.TestCase):
     def test_without_verbose_formatting_prints_nothing(self) -> None:
         self.assertEqual(self.run_main(str(self.first), str(self.second)), (0, "", ""))
 
-    def test_verbose_notes_why_a_region_is_left_unchanged(self) -> None:
+    def test_verbose_reports_a_table_left_unchanged_as_an_error(self) -> None:
         self.plain.write_bytes(b"int x;\n// clang-format off\n// a, b, c\n{ 1, 2 },\n// clang-format on\n")
-        for args in (["--verbose"], ["--verbose", "-n"]):
+        for args in (["--verbose"], ["-v", "-n"], ["-vv"]):
             with self.subTest(args=args):
                 status, out, err = self.run_main(*args, str(self.plain))
-                self.assertEqual((status, out), (0, ""))
+                self.assertEqual((status, out), (1, ""))
                 self.assertEqual(
                     err,
-                    f"Formatting [1/1] {self.plain} ... SKIPPED (0 tables found)\n"
-                    f"{self.plain}:3:1: note: table left unchanged: the header has 3 labels, the rows need 2\n"
+                    f"Formatting [1/1] {self.plain} ... ERROR (0 tables found)\n"
+                    f"{self.plain}:3:1: error: table left unchanged: the header has 3 labels, the rows need 2\n"
                     "    3 | // a, b, c\n"
                     "      | ^\n"
-                    f"{self.plain}:3:1: hint: labels: a, b, c; values of the first row (line 4): 1, 2\n",
+                    f"{self.plain}:3:1: note: labels: a, b, c; values of the first row (line 4): 1, 2\n",
                 )
+        self.assertEqual(self.run_main(str(self.plain)), (0, "", ""))
+
+    def test_regions_without_a_table_are_noted_only_with_vv(self) -> None:
+        self.plain.write_bytes(b"// clang-format off\n#define A 1\n// clang-format on\n")
+        skipped = f"Formatting [1/1] {self.plain} ... SKIPPED (0 tables found)\n"
+        self.assertEqual(self.run_main("-v", str(self.plain)), (0, "", skipped))
+        self.assertEqual(
+            self.run_main("--verbose", "--verbose", str(self.plain)),
+            (0, "", skipped + f"{self.plain}:1: info: no table in this region\n"),
+        )
+
+    def test_one_table_left_unchanged_makes_a_verbose_run_exit_with_1(self) -> None:
+        self.plain.write_bytes(b"// clang-format off\n{ 1 },\n// clang-format on\n")
+        status, _, err = self.run_main("-v", str(self.second), str(self.plain))
+        self.assertEqual(status, 1)
+        self.assertEqual(
+            err.splitlines()[0], f"Formatting [1/2] {self.second} ... OK (1 table found, 0 aligned)"
+        )
+        self.assertEqual(err.splitlines()[1], f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)")
 
     def test_dry_run_without_verbose_prints_no_notes(self) -> None:
         self.assertEqual(self.run_main("-n", str(NONCONFORMANT)), (0, "", ""))
