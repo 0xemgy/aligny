@@ -48,9 +48,9 @@ static int filler_{n}(int a, int b)
 """
 
 UNION_HEADERS = [
-    "// key, name, .cfg.digital pin, inverted, .get.digital, range min, max, prio",
-    "// key, name, .cfg.analog channel, scale, offset, .get.analog, range min, max, prio",
-    "// key, name, .cfg.pwm timer, channel, freq_hz, duty, .set.pwm, range min, max, prio",
+    "// name, .cfg.digital pin, inverted, .get.digital, range min, max, prio",
+    "// name, .cfg.analog channel, scale, offset, .get.analog, range min, max, prio",
+    "// name, .cfg.pwm timer, channel, freq_hz, duty, .set.pwm, range min, max, prio",
 ]
 CALIB = 50  # items of the nested list that makes the rows of long2000.c long
 
@@ -68,7 +68,7 @@ def plain_table(rows: int) -> str:
     """A designated table with a nested list and trailing comments."""
     rng = random.Random(0)
     lines = ["static const motor_cfg_t motor_cfgs[] = {", "    // clang-format off"]
-    lines.append("    // key, name, cycle, pins, handler")
+    lines.append("    // name, cycle, pins, handler")
     for r in range(rows):
         key = f"[MOTOR_{r}_{'X' * rng.randint(0, 8)}]"
         cycle = rng.randint(1, 10 ** rng.randint(1, 7))
