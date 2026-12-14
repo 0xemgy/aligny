@@ -255,6 +255,14 @@ uv run ruff check; uv run ruff format
   CI is green (lint, tests on Ubuntu and Windows with Python 3.10 and 3.14, coverage).
 - Never delete the `python-coverage-comment-action-data` branch: it holds the coverage
   badge and is updated by CI on every push to `main`.
+- Stacked pull requests (one based on another's branch): merged branches are kept, so
+  GitHub never retargets a child PR. A child merged after its base branch went to `main`
+  stays off `main` (happened with #21; #22 brought it over). Tell the user the merge
+  order, and after merges check `git log origin/main..origin/BRANCH`.
+- Coverage comments on pull requests from forks: their CI token is read-only, so the
+  coverage job uploads the comment as an artifact and `coverage-comment.yml`
+  (`workflow_run`, runs only from `main`) posts it. That workflow must never check out or
+  run the pull request's code.
 - Release: raise `__version__` in `src/aligny.py` in a pull request, merge it, then on
   `main` create an annotated tag `vX.Y.Z` and the GitHub release
   (`gh release create vX.Y.Z --title "aligny X.Y.Z" --notes-file ...`).
@@ -271,6 +279,8 @@ uv run ruff check; uv run ruff format
   a pathspec: write the message to a file and use `git commit -F FILE`.
 - Before numbering a new decision, look up the highest D-number in AGENTS.md and the
   latest handover: numbers are project-wide (D25–D27 were once reused by mistake).
+- `README.md` is committed with CRLF; `sed -i` in Git Bash rewrites it with LF (the whole
+  file shows as changed). Edit it with the Edit tool, or restore CRLF before staging.
 - `pip install --target` of the clang-format wheel contains a launcher and the real binary
   (`clang_format/data/bin/clang-format.exe`); use the real one.
 
