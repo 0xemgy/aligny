@@ -28,6 +28,13 @@ there is a header line per type (``.cfg.digital pin, ...``, or ``.cfg pin, ...``
 for every type without one), also between rows and repeated; items are aligned
 per type, and the closing "}" lines up for every type.
 
+A region without a table is aligned too if all its lines of code, at least two, follow
+one schema: assignments (also ``[KEY] = 1,``), ``#define``s with a value, calls of one
+function, or one-line ``if (...) { ... }``. Their "=", values, commas, braces and
+trailing comments go on tab stops (``--tables-only`` turns this off).
+
+Between ``// aligny off`` and ``// aligny on`` nothing changes.
+
 With ``--clang-format EXE`` the input is passed through clang-format first, so one
 command can serve as the editor's formatter. clang-format is told the file's name
 (``--assume-filename``), so its style is found and applied as for that file.
@@ -57,6 +64,9 @@ GLOB_CHARS = frozenset("*?[")
 
 OFF_RE = re.compile(r"^([ \t]*)//\s*clang-format\s+off\b")
 ON_RE = re.compile(r"^[ \t]*//\s*clang-format\s+on\b")
+# aligny's own markers (D41), written as clang-format accepts its own: "// aligny off",
+# "/* aligny off */" or "// aligny off: reason".
+SWITCH_RE = re.compile(r"^[ \t]*(?://|/\*)\s*aligny\s+(off|on)\s*(?::.*|\*/\s*)?$")
 LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+\Z")
 HEADER_RE = re.compile(r"^\s*//(.*)$")
 NESTED_DESIGNATOR_RE = re.compile(r"^(?:\.\s*[A-Za-z_]\w*|\[[^\]]*\])\s*=(?!=)")
@@ -83,6 +93,24 @@ TOKEN_RE = re.compile(
     """,
     re.VERBOSE | re.DOTALL,
 )
+
+# What the like-line schemas need: as TOKEN_RE, and the operators and ends of statements.
+CODE_TOKEN_RE = re.compile(
+    r"""
+      "(?:[^"\\]|\\.)*"
+    | '(?:[^'\\]|\\.)*'
+    | /\*.*?\*/
+    | (?P<token>//|/\*|::|["'(){}\[\],;:?]|<<=|>>=|[=!<>]=|[-+*/%&|^]?=)
+    """,
+    re.VERBOSE | re.DOTALL,
+)
+UNTERMINATED = ("/*", '"', "'")
+LINE_ENDS = (";", ",")
+ASSIGNMENTS = frozenset(["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="])
+DEFINE_RE = re.compile(r"^(#[ \t]*define)\s+([A-Za-z_]\w*(?:\([^()]*\))?)\s+(\S.*)$")
+IF_RE = re.compile(r"^if\s*\(")
+CALL_RE = re.compile(r"^((?:\(\s*void\s*\)\s*)?[A-Za-z_]\w*(?:\s*(?:\.|->|::)\s*[A-Za-z_]\w*)*)\s*\(")
+KEYWORD_RE = re.compile(r"^(?:if|else|for|while|do|switch|case|default|return|goto|sizeof)\b")
 
 HEADER_LEAD = "// "  # the header's first label needs room after "//"
 DESIGNATED_LEAD = "= { "  # exactly one space between "=" and "{"
@@ -227,12 +255,14 @@ class Skipped:
 
 @dataclass
 class TableInfo:
-    """Where a conformant table starts and whether aligning it changed anything."""
+    """Where a conformant table, or a group of like lines, starts and whether aligning it
+    changed anything."""
 
-    line: int  # 1-based line of the header comment
+    line: int  # 1-based line of the header comment, or of the first like line
     column: int  # 1-based column of the header's "//", tabs counted to the next stop
     changed: bool
     fixes: list[Problem] = field(default_factory=list)  # corrected on the way (D34)
+    like_lines: bool = False  # a group of like lines, not a table
 
 
 @dataclass
@@ -1305,6 +1335,183 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
     return lines, rows
 
 
+# --------------------------------------------------------------------------- like lines
+# Regions without a table whose lines follow one schema (D43, D47, D49): assignments,
+# "#define"s, calls of one function, or one-line "if"s.
+
+
+@dataclass
+class LikeLine:
+    """A line cut where the lines of its region line up: at "=", a define's value, the
+    commas and ")" of a call, or the braces after ``if (...)``."""
+
+    schema: tuple[str | int, ...]  # the lines of a region are aligned only if it is the same
+    parts: list[str]  # the first leads the line, each other one starts on a tab stop
+    end: str = ""  # the ";" or "," that ends the line, or ""
+    comment: str = ""  # trailing "// ..." or "/* ... */" comment, or ""
+
+
+def cut_comment(text: str) -> tuple[str, str] | None:
+    """Split a stripped line into its code and its trailing comment, if any; None if a
+    literal or block comment does not end on the line, or the line continues ("\\")."""
+    if text.endswith("\\"):
+        return None
+    for match in CODE_TOKEN_RE.finditer(text):
+        token = match["token"]
+        if token == LINE_COMMENT or (match[0].startswith("/*") and match.end() == len(text) and not token):
+            return text[: match.start()].rstrip(), text[match.start() :]
+        if token in UNTERMINATED:
+            return None
+    return text, ""
+
+
+def top_level_tokens(code: str) -> list[re.Match[str]] | None:
+    """The tokens outside of brackets, and the outermost brackets themselves; None if the
+    brackets do not match."""
+    stack: list[str] = []  # the closers still expected
+    tokens = []
+    for match in CODE_TOKEN_RE.finditer(code):
+        token = match["token"]
+        if token is None:  # a whole literal or block comment
+            continue
+        if token in CLOSERS and (not stack or stack.pop() != token):
+            return None
+        if not stack:
+            tokens.append(match)
+        if token in OPENERS:
+            stack.append(OPENERS[token])
+    return None if stack else tokens
+
+
+def parse_like_line(content: str) -> LikeLine | None:
+    """Cut one line of code by the first schema it fits; None if it fits none."""
+    text = content.strip()
+    cut = cut_comment(text)
+    if cut is None:
+        return None
+    code, comment = cut
+    if code.startswith("#"):
+        define = DEFINE_RE.match(code)
+        if define is None:
+            return None
+        return LikeLine(("define",), [f"{define[1]} {define[2]}", define[3]], comment=comment)
+    tokens = top_level_tokens(code)
+    if not tokens:
+        return None
+    end = ""
+    if tokens[-1][0] in LINE_ENDS and tokens[-1].end() == len(code):
+        end = tokens.pop()[0]
+        code = code[:-1].rstrip()
+    if any(token[0] in LINE_ENDS for token in tokens):  # several statements or entries
+        return None
+    cells = split_if(code, tokens, end) or split_call(code) or split_assignment(code, tokens)
+    return None if cells is None else LikeLine(*cells, end, comment)
+
+
+Cut = tuple[tuple[str | int, ...], list[str]]  # a line's schema and parts
+
+
+def split_if(code: str, tokens: list[re.Match[str]], end: str) -> Cut | None:
+    """``if (...) { ... }`` without "else"; the condition and the body stay as written."""
+    if not IF_RE.match(code) or end or [token[0] for token in tokens] != ["(", ")", "{", "}"]:
+        return None
+    _, closing, brace, last = (token.start() for token in tokens)
+    if code[closing + 1 : brace].strip() or last != len(code) - 1:
+        return None
+    return ("if",), [code[: closing + 1], f"{{ {code[brace + 1 : last].strip()}".rstrip(), "}"]
+
+
+def split_call(code: str) -> Cut | None:
+    """``name(a, b)`` with two or more arguments; the name is part of the schema."""
+    call = CALL_RE.match(code)
+    if call is None or KEYWORD_RE.match(code):
+        return None
+    split = split_braced(code[call.end() - 1 :])
+    if split is None or call.end() + split[0] != len(code):
+        return None
+    arguments = split[1]
+    if len(arguments) < 2 or "" in arguments:
+        return None
+    first, *rest = arguments
+    return ("call", compact(call[1]), len(arguments)), [
+        code[: call.end()] + first,
+        *(f", {a}" for a in rest),
+        ")",
+    ]
+
+
+def split_assignment(code: str, tokens: list[re.Match[str]]) -> Cut | None:
+    """``x = value``, also with a compound operator, a declaration or a designator."""
+    operator = next((token for token in tokens if token[0] in ASSIGNMENTS), None)
+    if operator is None or KEYWORD_RE.match(code):
+        return None
+    target, value = code[: operator.start()].rstrip(), code[operator.end() :].lstrip()
+    if not target or not value or any(token[0] in ":?" for token in tokens[: tokens.index(operator)]):
+        return None
+    return ("assignment",), [target, f"{operator[0]} {value}"]
+
+
+def ends_match(lines: list[LikeLine]) -> bool:
+    """Whether the lines end alike: all with ";", all with ",", or all with neither, which
+    an assignment cannot. The last entry of a list may lack its ","."""
+    ends = [line.end for line in lines]
+    if set(ends[:-1]) == {","}:
+        return ends[-1] in ("", ",")
+    return len(set(ends)) == 1 and (ends[0] != "" or lines[0].schema != ("assignment",))
+
+
+def is_comment_line(text: str) -> bool:
+    """Whether a stripped line is one whole comment."""
+    cut = cut_comment(text)
+    return cut is not None and not cut[0] and bool(cut[1])
+
+
+def align_like_lines(lines: list[str], base: int, tab_width: int) -> tuple[list[str], int] | None:
+    """Align a region whose lines of code all follow one schema; also return the index of
+    the first one. None if they do not, or if there is only one (D48).
+
+    Blank lines and comment lines between them are kept, and do not split the region
+    (D45). Lines get the indentation of the "off" marker, except "#define"s and the
+    comments between them, which start in the first column (D52).
+    """
+    contents = [split_eol(line)[0] for line in lines]
+    parsed: dict[int, LikeLine] = {}
+    schema = None
+    for k, content in enumerate(contents):
+        text = content.strip()
+        if not text or is_comment_line(text):
+            continue
+        line = parse_like_line(content)
+        if line is None or (schema is not None and line.schema != schema):
+            return None
+        schema = line.schema
+        parsed[k] = line
+    rows = list(parsed.values())
+    if len(rows) < 2 or not ends_match(rows):
+        return None
+
+    indent = "" if schema == ("define",) else " " * base
+    bodies = [indent + row.parts[0] for row in rows]
+    for part in range(1, len(rows[0].parts)):
+        column = stop_after(max(map(len, bodies)), tab_width)
+        bodies = [pad(body, column) + row.parts[part] for body, row in zip(bodies, rows, strict=True)]
+    bodies = [body + row.end for body, row in zip(bodies, rows, strict=True)]
+    column = stop_after(max(map(len, bodies)), tab_width)
+    aligned = iter(
+        pad(body, column) + row.comment if row.comment else body
+        for body, row in zip(bodies, rows, strict=True)
+    )
+    out = []
+    for k, (line, content) in enumerate(zip(lines, contents, strict=True)):
+        text = content.strip()
+        if k in parsed:
+            text = next(aligned)
+        elif text:
+            text = indent + text
+        out.append(text + split_eol(line)[1])
+    return out, next(iter(parsed))
+
+
 # --------------------------------------------------------------------------- regions
 
 
@@ -1362,18 +1569,20 @@ def align_tables(text: str, tab_width: int = DEFAULT_TAB_WIDTH) -> tuple[str, li
 
 
 def align_regions(
-    text: str, tab_width: int = DEFAULT_TAB_WIDTH
+    text: str, tab_width: int = DEFAULT_TAB_WIDTH, tables_only: bool = False
 ) -> tuple[str, list[TableInfo], list[Skipped]]:
     """Format every region; also return the conformant tables found and the regions
-    left unchanged, with the reason."""
+    left unchanged, with the reason. Groups of like lines are among the tables;
+    ``tables_only`` leaves them unchanged."""
     lines = LINE_RE.findall(text)
     out: list[str] = []
     tables: list[TableInfo] = []
     skipped: list[Skipped] = []
+    switched_off = switched_off_lines(lines) if "aligny" in text else set()
     i = 0
     while i < len(lines):
         off = OFF_RE.match(lines[i])
-        if off is None:
+        if off is None or i in switched_off:
             out.append(lines[i])
             i += 1
             continue
@@ -1389,6 +1598,12 @@ def align_regions(
             out.extend(lines[i:])
             break
         region = lines[i + 1 : end]
+        if not switched_off.isdisjoint(range(i, end + 1)):
+            skipped.append(Skipped(i + 1, '"aligny off" in this region'))
+            out += lines[i : end + 1]
+            i = end + 1
+            continue
+        base = len(off[1].expandtabs(tab_width))
         nested = next((k for k, line in enumerate(region) if OFF_RE.match(line)), None)
         try:
             if nested is not None:  # a nested "off" is ambiguous
@@ -1398,23 +1613,46 @@ def align_regions(
                     comment_column(region[nested]),
                     hint='add "// clang-format on" before this line, or remove it',
                 )
-            aligned, fixes = format_region(region, len(off[1].expandtabs(tab_width)), tab_width, i + 2)
+            aligned, fixes = format_region(region, base, tab_width, i + 2)
         except NotConformant as exc:
-            if nested is None and not holds_table(region):
-                skipped.append(Skipped(i + 1, "no table in this region"))
-            else:
+            if nested is not None or holds_table(region):
                 skipped.append(skipped_region(exc.problems, lines, tab_width))
+            elif not tables_only and (like := align_like_lines(region, base, tab_width)) is not None:
+                aligned, first = like
+                column = start_column(region[first], tab_width)
+                tables.append(TableInfo(i + 2 + first, column, aligned != region, like_lines=True))
+                region = aligned
+            else:
+                missing = "no table" if tables_only else "no table or line group"
+                skipped.append(Skipped(i + 1, f"{missing} in this region"))  # D46
         else:
             first = next(k for k, line in enumerate(region) if not is_blank(line))  # the header
-            header = split_eol(region[first])[0]
-            indent = header[: len(header) - len(header.lstrip())]
-            column = len(indent.expandtabs(tab_width)) + 1
+            column = start_column(region[first], tab_width)
             locate(fixes, lines, tab_width)
             tables.append(TableInfo(i + 2 + first, column, aligned != region, fixes))
             region = aligned
         out += [lines[i], *region, lines[end]]
         i = end + 1
     return "".join(out), tables, skipped
+
+
+def start_column(line: str, tab_width: int) -> int:
+    """The 1-based column of a line's first character, tabs counted to the next stop."""
+    return len(line[: len(line) - len(line.lstrip())].expandtabs(tab_width)) + 1
+
+
+def switched_off_lines(lines: list[str]) -> set[int]:
+    """The indices of the lines from each "aligny off" to the next "aligny on", or to the
+    end of the file (D41)."""
+    switched_off = set()
+    off = False
+    for k, line in enumerate(lines):
+        switch = SWITCH_RE.match(split_eol(line)[0])
+        if off or (switch and switch[1] == "off"):
+            switched_off.add(k)
+        if switch:
+            off = switch[1] == "off"
+    return switched_off
 
 
 def holds_table(region: list[str]) -> bool:
@@ -1431,6 +1669,9 @@ def starts_like_row(text: str) -> bool:
         return True
     if not text.startswith("["):
         return False
+    designator = ITEM_DESIGNATOR_RE.match(text)  # also "[A][B] =" and "[A].b ="
+    if designator is not None:
+        return text[designator.end() :].startswith("{")
     end = find_closing(text)
     rest = "" if end is None else text[end + 1 :].lstrip()
     return not rest.startswith("=") or rest[1:].lstrip().startswith("{")
@@ -1524,13 +1765,13 @@ def run_clang_format(executable: str, text: str, filename: str | None) -> str:
 
 
 def format_text(
-    text: str, filename: str | None, clang_format: str | None, tab_width: int
+    text: str, filename: str | None, clang_format: str | None, tab_width: int, tables_only: bool
 ) -> tuple[str, list[TableInfo], list[Skipped]]:
     """Optionally run clang-format, then align the tables; also return the tables found
     and the regions left unchanged."""
     if clang_format is not None:
         text = run_clang_format(clang_format, text, filename)
-    return align_regions(text, tab_width)
+    return align_regions(text, tab_width, tables_only)
 
 
 @dataclass
@@ -1543,23 +1784,33 @@ class Result:
 
 
 def process(
-    text: str, filename: str | None, clang_format: str | None, tab_width: int, dry_run: bool
+    text: str,
+    filename: str | None,
+    clang_format: str | None,
+    tab_width: int,
+    tables_only: bool,
+    dry_run: bool,
 ) -> tuple[Result, str]:
     """Return the result and the resulting text.
 
     A dry run keeps the text and fails if any table is not aligned.
     """
     if dry_run:
-        _, tables, skipped = align_regions(text, tab_width)
+        _, tables, skipped = align_regions(text, tab_width, tables_only)
         code = EXIT_UNALIGNED if any(t.changed for t in tables) else EXIT_OK
         return Result(code, tables, skipped), text
-    formatted, tables, skipped = format_text(text, filename, clang_format, tab_width)
+    formatted, tables, skipped = format_text(text, filename, clang_format, tab_width, tables_only)
     return Result(EXIT_OK, tables, skipped), formatted
 
 
-def status_text(code: int, tables: list[TableInfo], dry_run: bool) -> str:
-    """``OK (2 tables found, 1 aligned)``; a dry run aligns nothing, so it leaves out the count."""
-    found = f"{len(tables)} table{'' if len(tables) == 1 else 's'} found"
+def status_text(code: int, tables: list[TableInfo], tables_only: bool, dry_run: bool) -> str:
+    """``OK (2 tables, 1 line group found, 1 aligned)`` (D53); ``tables_only`` leaves out the
+    line groups, and a dry run, which aligns nothing, the last count."""
+    groups = sum(table.like_lines for table in tables)
+    found = plural(len(tables) - groups, "table")
+    if not tables_only:
+        found += f", {plural(groups, 'line group')}"
+    found += " found"
     if code != EXIT_OK:
         return f"ERROR ({found})"
     if not tables:
@@ -1580,10 +1831,12 @@ def read_file(path: Path) -> str:
         raise FormatError(f"cannot read {path.resolve()}: {exc.strerror or exc}") from exc
 
 
-def process_file(path: Path, clang_format: str | None, tab_width: int, dry_run: bool) -> Result:
+def process_file(
+    path: Path, clang_format: str | None, tab_width: int, tables_only: bool, dry_run: bool
+) -> Result:
     """Format ``path`` in place, or with ``dry_run`` only check it."""
     original = read_file(path)
-    result, text = process(original, str(path), clang_format, tab_width, dry_run)
+    result, text = process(original, str(path), clang_format, tab_width, tables_only, dry_run)
     if text != original:
         try:
             path.write_bytes(encode(text))
@@ -1592,20 +1845,24 @@ def process_file(path: Path, clang_format: str | None, tab_width: int, dry_run: 
     return result
 
 
-def process_stdin(filename: str | None, clang_format: str | None, tab_width: int, dry_run: bool) -> Result:
+def process_stdin(
+    filename: str | None, clang_format: str | None, tab_width: int, tables_only: bool, dry_run: bool
+) -> Result:
     """Format standard input to standard output, or with ``dry_run`` only check it.
 
     ``filename`` (--assume-filename) is the name clang-format is told, or None.
     """
     text = decode(sys.stdin.buffer.read())
-    result, output = process(text, filename, clang_format, tab_width, dry_run)
+    result, output = process(text, filename, clang_format, tab_width, tables_only, dry_run)
     if not dry_run:
         sys.stdout.buffer.write(encode(output))
         sys.stdout.flush()
     return result
 
 
-def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callable[[], Result]) -> int:
+def report(
+    name: str, progress: str, verbosity: int, tables_only: bool, dry_run: bool, step: Callable[[], Result]
+) -> int:
     """Run one input, print its progress line and its errors to stderr; return the exit code.
 
     A table left unchanged is always reported as an error with the reason (D36, D38);
@@ -1626,14 +1883,15 @@ def report(name: str, progress: str, verbosity: int, dry_run: bool, step: Callab
     if dry_run and unchanged:
         code = EXIT_UNALIGNED
     if verbosity:
-        print(f"{progress} ... {status_text(code, tables, dry_run)}", file=sys.stderr)
+        print(f"{progress} ... {status_text(code, tables, tables_only, dry_run)}", file=sys.stderr)
     for region in result.skipped if verbosity > 1 else unchanged:
         for line in describe_skipped(name, region):
             print(line, file=sys.stderr)
     if result.code == EXIT_UNALIGNED:
         for table in tables:
             if table.changed:
-                print(f"{name}:{table.line}:{table.column}: error: table should be aligned", file=sys.stderr)
+                what = "lines" if table.like_lines else "table"
+                print(f"{name}:{table.line}:{table.column}: error: {what} should be aligned", file=sys.stderr)
                 for fix in table.fixes:  # D35
                     print(f"{place(name, fix)}: note: {fix.reason}", file=sys.stderr)
     sys.stderr.flush()
@@ -1741,10 +1999,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="aligny",
         description=(
-            "Align C initializer tables inside '// clang-format off' / "
-            "'// clang-format on' regions, optionally after running clang-format. "
+            "Align C initializer tables, and lines that follow one schema, inside "
+            "'// clang-format off' / '// clang-format on' regions, optionally after running clang-format. "
             "Each FILE is rewritten in place; with --stdin, read standard input and "
-            "write standard output."
+            "write standard output. Nothing changes between '// aligny off' and '// aligny on'."
         ),
         epilog=(
             "Every table left unchanged is reported as "
@@ -1790,9 +2048,15 @@ def build_parser() -> argparse.ArgumentParser:
         default=0,
         help='print "Aligny-formatting N files" first (not with --stdin), then '
         '"Formatting [n/N] FILE ... STATUS" for each FILE, where STATUS is '
-        '"OK (x tables found, y aligned)" (no aligned count with --dry-run), '
-        '"SKIPPED (0 tables found)" or "ERROR"; give it twice (-vv) to also note '
-        '"FILE:LINE: info: no table in this region"',
+        '"OK (x tables, y line groups found, z aligned)" (no aligned count with --dry-run, no '
+        'line groups with --tables-only), "SKIPPED (...)" or "ERROR (...)"; give it twice (-vv) to also note '
+        '"FILE:LINE: info: no table or line group in this region"',
+    )
+    parser.add_argument(
+        "--tables-only",
+        action="store_true",
+        help="align only tables, not other regions whose lines all follow one schema "
+        "(assignments, #defines, calls of one function, one-line ifs)",
     )
     parser.add_argument(
         "--tab-width",
@@ -1834,8 +2098,11 @@ def run(args: argparse.Namespace) -> int:
             name,
             f"Formatting [1/1] {name}",
             args.verbose,
+            args.tables_only,
             args.dry_run,
-            lambda: process_stdin(args.assume_filename, clang_format, args.tab_width, args.dry_run),
+            lambda: process_stdin(
+                args.assume_filename, clang_format, args.tab_width, args.tables_only, args.dry_run
+            ),
         )
 
     names = list(args.files)
@@ -1857,8 +2124,11 @@ def run(args: argparse.Namespace) -> int:
             str(path),
             f"Formatting [{number}/{len(files)}] {path}",
             args.verbose,
+            args.tables_only,
             args.dry_run,
-            lambda path=path: process_file(path, clang_format, args.tab_width, args.dry_run),
+            lambda path=path: process_file(
+                path, clang_format, args.tab_width, args.tables_only, args.dry_run
+            ),
         )
         status = max(status, code)
     return status

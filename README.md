@@ -4,8 +4,8 @@
 [![Coverage](https://raw.githubusercontent.com/0xemgy/aligny/python-coverage-comment-action-data/badge.svg)](https://github.com/0xemgy/aligny/tree/python-coverage-comment-action-data)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-Aligns C initializer tables inside `// clang-format off` / `// clang-format on`
-regions. Optionally runs clang-format first, so one command formats a whole file.
+Aligns C initializer tables, and other lines that share one schema, inside
+`// clang-format off` / `// clang-format on` regions. Optionally runs clang-format first, so one command formats a whole file.
 [`src/aligny.py`](src/aligny.py) is a single file that needs only the Python standard
 library (3.10 or later): copy it into a project and run it, or install it as the
 `aligny` command.
@@ -76,6 +76,52 @@ Spaces inside a label do not matter when header lines are compared. Anything els
 unchanged, for example a row whose type has no header line or a struct inside such a
 struct. `aligny --help` lists the options.
 
+### Lines that share one schema
+
+A region without a table is aligned too if all its lines of code follow the same schema:
+
+- assignments, also with `+=`, `|=` etc., declarations with a value, and entries such as
+  `[KEY] = 1,`, `.member = 1,` or `NAME = 1,` (the last one may lack its `,`)
+- `#define NAME value`, also with parameters
+- calls of one function with the same number of arguments, at least two (also X macros)
+- one-line `if (...) { ... }` without `else`
+
+```c
+    // clang-format off
+    cfg.id          = 0x123;    // CAN id
+    cfg.baudrate    = 500000;   // bit/s
+    // clang-format on
+
+// clang-format off
+#define CAN_ID          1               // foo
+#define CAN_BAUDRATE    ((uint32_t)2)   // bar
+#define CAN_OFFSET      (B - A)         // foobar
+// clang-format on
+
+    // clang-format off
+    gpio_init(PORT_A    , 3     , OUTPUT    );  // LED
+    gpio_init(PORT_B    , 12    , INPUT     );  // button
+    // clang-format on
+
+    // clang-format off
+    if (mode == MODE_OFF)   { duty = 0;             }   // off
+    if (speed > SPEED_MAX)  { speed = SPEED_MAX;    }   // limit
+    // clang-format on
+```
+
+Blank lines and comment lines in between are kept, and the whole region is aligned
+together. Everything else is left unchanged without an error (`-vv` notes it): a single
+line of code, lines of different schemas, or a statement over several lines.
+`--tables-only` turns this off, so that only tables are aligned.
+
+### Switching aligny off
+
+Nothing between `// aligny off` and `// aligny on` is changed or reported; without an
+`on`, the rest of the file is left alone. clang-format does not know these markers and
+formats such lines as usual. A region that contains lines switched off is left unchanged
+as a whole. Like clang-format's markers, they stand on a line of their own, may be
+written `/* aligny off */`, and take a reason: `// aligny off: aligned by hand`.
+
 ## Usage
 
 ```powershell
@@ -84,6 +130,7 @@ aligny "src/**/*.c" src/*.h                               # wildcards, also in P
 aligny --files files.txt                                  # the files named in a list
 aligny --clang-format tools/clang-format.exe src/a.c      # clang-format, then align
 aligny --dry-run src/*.c                                  # check only
+aligny --tables-only src/*.c                              # leave assignments, defines etc. alone
 Get-Content src/a.c -Raw | aligny --stdin                 # stdin to stdout
 Get-Content src/a.c -Raw | aligny --stdin --assume-filename src/a.c --clang-format clang-format
 ```
@@ -100,7 +147,8 @@ be UTF-8 or UTF-16 with a byte order mark (what `>` writes in Windows PowerShell
 status 2); the other files are still formatted.
 
 `--dry-run` changes nothing. For each unaligned table it prints a GCC-style
-`FILE:LINE:COLUMN: error: table should be aligned`, pointing at the table's header
+`FILE:LINE:COLUMN: error: table should be aligned` (`lines should be aligned` for lines
+that share one schema, at the first of them), pointing at the table's header
 comment, with a note for each fix formatting would make
 (`src/a.c:31:13: note: formatting adds "," after "}"`), and for each table aligny would
 leave unchanged the errors shown below.
@@ -109,14 +157,16 @@ leave unchanged the errors shown below.
 
 ```text
 Aligny-formatting 3 files
-Formatting [1/3] src/a.c ... ERROR (2 tables found)
+Formatting [1/3] src/a.c ... ERROR (2 tables, 1 line group found)
 src/a.c:29:3: error: table should be aligned
-Formatting [2/3] src/b.c ... OK (1 table found)
-Formatting [3/3] src/c.h ... SKIPPED (0 tables found)
+src/a.c:52:1: error: lines should be aligned
+Formatting [2/3] src/b.c ... OK (1 table, 0 line groups found)
+Formatting [3/3] src/c.h ... SKIPPED (0 tables, 0 line groups found)
 ```
 
-When formatting, `OK` also says how many tables were changed, e.g.
-`OK (3 tables found, 1 aligned)`. A table that aligny leaves unchanged is an error, with
+A line group is a region whose lines share one schema; with `--tables-only` they are not
+counted. When formatting, `OK` also says how many of both were changed, e.g.
+`OK (3 tables, 1 line group found, 2 aligned)`. A table that aligny leaves unchanged is an error, with
 the reason, at the line and column it is about, the line with the place marked, and the
 fix as a note where it is clear. Dry runs and formatting both report it:
 
@@ -133,8 +183,9 @@ src/a.c:57:8: note: add "," after "}"
 Every row with a problem gets an error, up to five per table. The levels follow GCC, so editors that read GCC output (such as CMake Tools in VS Code)
 show each error as a problem of its own, with its note attached. A region that does not
 look like a table at all (no line starts like a row, with `{` or `[KEY]`, and
-`[KEY] = 5,` is a plain array, not a table) is fine: `-vv` notes it as
-`FILE:LINE: info: no table in this region`; `--verbose` keeps quiet about it.
+`[KEY] = 5,` is a plain array, not a table) and whose lines share no schema is fine: `-vv`
+notes it as
+`FILE:LINE: info: no table or line group in this region`; `--verbose` keeps quiet about it.
 
 All of this goes to stderr, so with `--stdin` stdout holds only the formatted source.
 `--tab-width N` sets the tab stops (default 4).
@@ -192,9 +243,8 @@ Without one they are skipped, or fail if `$env:ALIGNY_REQUIRE_CLANG_FORMAT` is `
 (set in CI); all other tests mock the clang-format call.
 `tests/data/clang_format/.clang-format` is the project style those tests run with.
 
-Note for that style: with `AlignArrayOfStructures: Left`, clang-format 16 and 17
-indent the markers of a table with two or more rows by 2 instead of `IndentWidth`;
-18 and later use `IndentWidth`. aligny aligns the rows to wherever the marker ends up.
+The tests expect the output of the clang-format version pinned in `uv.lock`; older
+versions are not tested.
 
 ## CI
 

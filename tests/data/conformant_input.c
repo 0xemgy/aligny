@@ -273,3 +273,65 @@ static const io_cfg_t fixed_ios[] = {
     { "temp", .cfg.analog = { 0 }, 2 },
     // clang-format on
 };
+
+/* 14. Assignments (D43, D49): also compound operators and declarations; comment lines and
+ *     blank lines between them do not split the region (D45). */
+static void init_config(void)
+{
+    // clang-format off
+    cfg.id = 0x123; // CAN id
+  cfg.baudrate |= 500000; /* bit/s */
+
+        // the rest
+    const uint32_t timeout = (a == b) ? get(1, 2) : 3;
+    // clang-format on
+}
+
+/* 14a. Defines, also with expressions and parameters; they start in the first
+ *      column (D52). */
+// clang-format off
+#define CAN_ID 1 // foo
+#define CAN_BAUDRATE ((uint32_t)2) // bar
+  #define CAN_OFFSET (B - A) // foobar
+#define CAN_URL "http://x" /* text */
+#define SQUARE(x) ((x) * (x))
+// clang-format on
+
+/* 14b. An array of a plain type, and an enum; the last entry may lack its ",". */
+static const uint16_t limits[][2] = {
+    // clang-format off
+    // rpm and deg C
+    [SPEED][0] = 8000, // rpm
+    [TEMPERATURE][1] = 125 // deg C
+    // clang-format on
+};
+enum
+{
+    // clang-format off
+    STATE_OFF = 0,
+    STATE_RUNNING = 10,
+    // clang-format on
+};
+
+/* 14c. Calls of one function, and X macros. */
+static void init_pins(void)
+{
+    // clang-format off
+    gpio_init(PORT_A, 3, OUTPUT); // LED
+    gpio_init(PORT_B, pin(1, 2), INPUT); // button
+    // clang-format on
+    // clang-format off
+    X(SPEED, "a, b")
+    X(TEMPERATURE, "c")
+    // clang-format on
+}
+
+/* 14d. One-line "if"s (D47). */
+static void limit(void)
+{
+    // clang-format off
+    if (a == b ){ c = d;}
+    if (speed > SPEED_MAX) { speed = SPEED_MAX; stop(); } // limit
+    if (!ready) {}
+    // clang-format on
+}

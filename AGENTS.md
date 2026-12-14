@@ -9,7 +9,9 @@ Context for coding agents working on aligny. User-facing usage is in
   Python 3.10+. It is copied into other projects and run directly
   (`python tools/aligny/aligny.py --stdin --clang-format ...` from VS Code), so keep it
   standalone: no runtime dependencies, no splitting into a package.
-- It aligns tables inside `// clang-format off` / `// clang-format on` regions only.
+- It aligns tables and like lines (see below) inside `// clang-format off` /
+  `// clang-format on` regions only (D42: outside, clang-format already aligns
+  assignments and defines, and `clang-format --dry-run` would reject aligny's result).
   Everything else stays byte-for-byte unchanged, including line endings (CRLF/LF per line).
 - Anything that is not a conformant table is left unchanged; never "fix" or partially
   format ambiguous input.
@@ -83,6 +85,41 @@ one group must have the same nested structs at the same positions. Labels are co
 without the spaces inside them (D15): `.member     a` and `.member a` are the same label;
 repeated headers come out like the first.
 
+## Like lines
+
+A region that does not look like a table (`holds_table`) is aligned if all its lines of
+code follow one schema (D43, D47, D49; `align_like_lines`). A schema is the sequence of
+fixed places where a line is cut, not a full tokenization, which would pull expressions
+apart:
+
+- assignment: cut at the first top-level `=` or compound operator. Also declarations,
+  `[KEY] = 1,`, `.member = 1,` and enumerators. Ends with `;` or `,` on every line; the last
+  `,` may be missing.
+- `#define NAME value` (also with parameters). Defines without a value do not match.
+- call: one function name (part of the schema) and the same number of arguments, at least
+  two; X macros too. Different functions or one argument looked bad on the firmware's code.
+- one-line `if (...) { ... }` without `else`; only the braces are aligned, not what is in
+  them or in the condition (D47).
+
+One-line `case`s are left out (D43). Each part starts on `stop_after` the widest part before
+it, `;`/`,` follow directly (D44: `8000, // rpm`, unlike in tables), and trailing comments
+(`//`, and `/* */` as written) share a tab stop. Blank and comment lines are kept and do not
+split the region (D45). A single line of code stays unchanged (D48). Lines take the
+indentation of the `off` marker, but `#define`s and the comments between them start in the
+first column, where clang-format puts them outside of regions (D52).
+A region that fits no schema is left unchanged without an error, only noted with `-vv`
+(D46): such regions often hold code formatted by hand. Messages call such a
+region a line group and count it apart from the tables (`lines should be aligned`, D53;
+`TableInfo.like_lines`). `--tables-only` turns them off (the user asked for a switch,
+on by default).
+
+`// aligny off` / `// aligny on` (D41): nothing between them changes or is reported, to the
+end of the file without an `on`; clang-format still formats it. A region with any line
+switched off is left alone as a whole.
+The markers stand on a line of their own, never on clang-format's marker line (D50).
+Patterns given by the user, such as `// aligny: REGEX` with a tab stop per group, were
+considered and put off until the fixed schemas fall short on real code (D51).
+
 ## Alignment rules (the user's spec; keep them)
 
 - Tab stops count from the start of the line; width 4 by default (`--tab-width`).
@@ -144,8 +181,8 @@ repeated headers come out like the first.
   aligned` per unaligned table, at its header line. It cannot be combined with
   `--clang-format`.
 - `--verbose` (`-v`, counted: `-vv` is level 2, D32) prints `Formatting [n/N] FILE ...
-  STATUS` with `OK (x tables found, y aligned)`, `SKIPPED (0 tables found)` or
-  `ERROR (...)`; no aligned count in dry runs. Before them it prints `Aligny-formatting N
+  STATUS` with `OK (x tables, y line groups found, z aligned)`, `SKIPPED (0 tables,
+  0 line groups found)` (D53; no line groups with `--tables-only`) or `ERROR (...)`; no aligned count in dry runs. Before them it prints `Aligny-formatting N
   files` (D40), like clang-format's `Clang-formatting N files`, but also for FILE
   arguments, not only `--files`, and never with `--stdin`; N counts the files actually
   formatted (clang-format 23 says 3 for a list of two names).
@@ -171,11 +208,11 @@ repeated headers come out like the first.
     `[KEY] =`, unsupported or differently shaped cells, union member problems) are
     collected for every row; at most 5 per table are shown, then the note `N more
     problems in this table not shown` (D22). Other problems stop at the first.
-  - A region that does not look like a table gets only `FILE:LINE: info: no table in
-    this region` at its `off` marker (D21), and only with `-vv` (D30); it is no error.
+  - A region that does not look like a table gets only `FILE:LINE: info: no table or
+    line group in this region` at its `off` marker (D21), and only with `-vv` (D30); it is no error.
     "Looks like a table" means a line of it starts like a row, with `{` or `[KEY]`
     (`holds_table`, D24), but `[KEY] = value` without `{` does not count: an array of
-    plain values is no table (D33). Comments do not count either, so code with a
+    plain values is no table (D33), but like lines. Comments do not count either, so code with a
     `// ...` comment stays a short info line, while a table with broken rows (also a
     single `[KEY] = 5,` row among braced ones) still gets the details. Marker problems
     (nested `off`, missing `on`) always do.
@@ -228,13 +265,14 @@ uv run ruff check; uv run ruff format
   fail if `ALIGNY_REQUIRE_CLANG_FORMAT=1` (CI). Coverage must stay at 100 % (`fail_under`) on
   every CI runner: code that only one platform reaches (`os.name`) is tested on both by
   mocking.
-- clang-format quirk: with `AlignArrayOfStructures: Left`, versions 16 and 17 indent the
-  markers of a table with 2+ rows by 2 instead of `IndentWidth`; 18+ use `IndentWidth`.
-  The quirk test expects the indent per version.
+- Only the clang-format pinned in `uv.lock` is tested, no older ones (user, 2026-12-14).
 - Python 3.10 is the floor and is tested in CI: no `tomllib` (that is why the dev group
   uses `coverage[toml]`), no 3.11+ syntax or stdlib. Before pushing, replay the CI test
   steps on 3.10, not just the tests:
   `uv run --isolated --python 3.10 coverage run -m unittest discover -s tests`.
+- clang-format 23.1.5 and markers: `// clang-format off: text` and
+  `/* clang-format off */ // text` switch it off, `// clang-format off text` does not. It
+  does not indent a comment directly before an `off` marker.
 - Benchmark: `uv run python bench/bench.py` times the alignment in-process and whole
   `--stdin` runs on generated inputs (ordinary files, 2000-row union tables, also with
   ~1000-character rows). Compare with `main` via

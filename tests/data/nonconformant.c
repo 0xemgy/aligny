@@ -140,13 +140,6 @@ int untouched_outside[] = {1,2,  3};
 [B] = 1,
 // clang-format on
 
-/* Array of scalar designated values: no table (D24). */
-// clang-format off
-// a
-[A] = 1,
-[B] = 2,
-// clang-format on
-
 /* Declaration inside the region. */
 // clang-format off
 static const int t[][2] = {
@@ -273,6 +266,53 @@ static const io_t keyed_ios[IO_MAX] = {
     [IO_DOOR] = { .cfg.digital = { 3, .get.digital = door_get } },
     // clang-format on
 };
+
+/* A single line of code: nothing to line it up with (D48). */
+// clang-format off
+// keep
+x  =  1;
+// clang-format on
+
+/* Lines of different schemas: an assignment and a call. */
+// clang-format off
+x  =  1;
+f(a,  b);
+// clang-format on
+
+/* Calls of different functions (D49). */
+// clang-format off
+f(a,  b);
+g(a,  b);
+// clang-format on
+
+/* Calls with one argument (D49). */
+// clang-format off
+f(a );
+f(bb );
+// clang-format on
+
+/* An "else" after a one-line "if" (D47). */
+// clang-format off
+if (a)  { b(); }
+if (c)  { d(); } else { e(); }
+// clang-format on
+
+/* "aligny off" inside a region (D41). */
+// clang-format off
+// aligny off
+// a, b
+{1,2},
+// aligny on
+// clang-format on
+
+/* "aligny off" around a region: no message at all (D41). */
+/* aligny off */
+// clang-format off
+// a, b
+{1,2},
+{3},
+// clang-format on
+// aligny on: the next region is checked again
 
 /* Nested "off" marker before "on". */
 // clang-format off

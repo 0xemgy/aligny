@@ -53,11 +53,6 @@ def find_clang_format() -> str | None:
     return shutil.which("clang-format", path=search)
 
 
-def clang_format_major(executable: str) -> int:
-    output = subprocess.run([executable, "--version"], capture_output=True, text=True, check=True).stdout
-    return int(re.search(r"version (\d+)", output)[1])
-
-
 CLANG_FORMAT = find_clang_format()
 CLANG_FORMAT_MISSING = "no clang-format: set ALIGNY_CLANG_FORMAT, or install it into the venv"
 
@@ -104,8 +99,8 @@ class ReasonTests(unittest.TestCase):
         lines = source.splitlines()
         markers = [k for k, line in enumerate(lines, 1) if re.match(r"\s*// clang-format off", line)]
         skipped = self.skipped(source)
-        # one region holds a nested "off", which belongs to it
-        self.assertEqual(len(skipped), len(markers) - 1)
+        # one region holds a nested "off", which belongs to it, and one is switched off (D41)
+        self.assertEqual(len(skipped), len(markers) - 2)
         self.assertTrue(all(reason for _, reason in skipped))
         for line, _ in skipped:  # each note points into its own region or at its marker
             self.assertTrue(any(marker <= line for marker in markers))
@@ -127,15 +122,15 @@ class ReasonTests(unittest.TestCase):
             ),
             "// k, a\n[K = { 1 },\n": (3, 'the "[" of the key is not closed'),
             "// k, a\n[K] { 1 },\n": (3, 'the key is not followed by "="'),
-            "// a\n// b\n": (1, "no table in this region"),
+            "// a\n// b\n": (1, "no table or line group in this region"),
             '// n, .c.d x, p\n{ "a", .c.d = { 3 }, 1 },\n// n, .c.e, p\n{ "b", .c.e = { 1 }, 2 },\n': (
                 4,
                 'label 2 has no label for the first item after ".c.e"',
             ),
-            "": (1, "no table in this region"),
-            "\n \n": (1, "no table in this region"),
-            "int x;\n": (1, "no table in this region"),
-            "// a\n": (1, "no table in this region"),
+            "": (1, "no table or line group in this region"),
+            "\n \n": (1, "no table or line group in this region"),
+            "int x;\n": (1, "no table or line group in this region"),
+            "// a\n": (1, "no table or line group in this region"),
             "{ 1 },\n": (2, "a table needs a header line and at least one row"),
         }
         for body, expected in cases.items():
@@ -209,20 +204,39 @@ class ReasonTests(unittest.TestCase):
 
     def test_regions_without_a_table_get_a_short_info_line(self) -> None:
         # D24: a comment does not make a region look like a table, a line starting like a row does
-        source = "x;\n// clang-format off\n// keep the order\n#define A 1\n// clang-format on\n"
+        source = "x;\n// clang-format off\n// keep the order\nint f(void);\n// clang-format on\n"
         [region] = align_regions(source)[2]
-        self.assertEqual(describe_skipped("t.c", region), ["t.c:2: info: no table in this region"])
+        self.assertEqual(
+            describe_skipped("t.c", region), ["t.c:2: info: no table or line group in this region"]
+        )
         # an array of plain designated values is no table, but a table may hold a bad row
-        plain = "// clang-format off\n// a\n[0] = 1,\n[1] = 2,\n// clang-format on\n"
-        self.assertEqual(self.skipped(plain), [(1, "no table in this region")])
+        plain = "// clang-format off\n// a\n[0] = 1,\n[1] = 2\n[2] = 3,\n// clang-format on\n"
+        self.assertEqual(self.skipped(plain), [(1, "no table or line group in this region")])
         table = "// clang-format off\n// a\n[0] = { 1 },\n[1] = 2,\n// clang-format on\n"
         self.assertEqual(self.skipped(table), [(4, 'the key is not followed by "= {"')])
 
     def test_lines_that_start_like_a_row(self) -> None:
-        for text in ("{ 1 },", "{", "[K] = { 1 },", "[K]={1},", "[K] { 1 },", "[K = { 1 },", "[A[1]] = {"):
+        for text in (
+            "{ 1 },",
+            "{",
+            "[K] = { 1 },",
+            "[K]={1},",
+            "[K] { 1 },",
+            "[K = { 1 },",
+            "[A[1]] = {",
+            "[A][B] = { 1 },",
+        ):
             with self.subTest(text=text):
                 self.assertTrue(starts_like_row(text))
-        for text in ("[K] = 1,", "[A[1]] = x,", "[K] =", "// { 1 },", "x = { 1 },"):
+        for text in (
+            "[K] = 1,",
+            "[A[1]] = x,",
+            "[K] =",
+            "[A][B] = 1,",
+            "[A].b = 1,",
+            "// { 1 },",
+            "x = { 1 },",
+        ):
             with self.subTest(text=text):
                 self.assertFalse(starts_like_row(text))
 
@@ -528,6 +542,185 @@ class RegionTests(unittest.TestCase):
                 self.assertIsNone(as_line_comment(text))
 
 
+def region(*lines: str, indent: str = "") -> str:
+    return "".join(
+        f"{line}\n" for line in [f"{indent}// clang-format off", *lines, f"{indent}// clang-format on"]
+    )
+
+
+class LikeLineTests(unittest.TestCase):
+    """Regions without a table whose lines follow one schema (D42-D49). The layouts are in
+    conformant_expected.c, case 14."""
+
+    def test_lines_are_indented_like_the_marker_but_defines_start_in_the_first_column(self) -> None:
+        self.assertEqual(
+            format_source(region("a = 1;", "\t// b", " ", "\tbbbb = 2;", indent="  ")),
+            region("  a     = 1;", "  // b", "", "  bbbb  = 2;", indent="  "),
+        )
+        self.assertEqual(
+            format_source(region("\t#define  A  1", "\t// b", "  #  define BBB(x)\tx", indent="  ")),
+            region("#define A           1", "// b", "#  define BBB(x)    x", indent="  "),
+        )
+
+    def test_line_endings_and_tab_width(self) -> None:
+        source = "// clang-format off\r\na = 1;\r\nbb = 2;\n// clang-format on"
+        expected = "// clang-format off\r\na       = 1;\r\nbb      = 2;\n// clang-format on"
+        self.assertEqual(format_source(source, tab_width=8), expected)
+
+    def test_tables_info_points_at_the_first_line_of_code(self) -> None:
+        source = region("// c", "\ta = 1;", "\tbb = 2;", indent="\t")
+        self.assertEqual(
+            align_tables(source)[1], [TableInfo(line=3, column=5, changed=True, like_lines=True)]
+        )
+        self.assertEqual(
+            align_tables(format_source(source))[1],
+            [TableInfo(line=3, column=5, changed=False, like_lines=True)],
+        )
+
+    def test_lines_that_line_up(self) -> None:
+        cases = {
+            ("x->a  = 1;", "y[2] <<= f(a, b);"): ("x->a    = 1;", "y[2]    <<= f(a, b);"),
+            (".a = b ? c : d,", ".bcd = '\"'"): (".a      = b ? c : d,", ".bcd    = '\"'"),
+            ("a = b == c; /* d */ ", 'b = "//"; // e'): ("a   = b == c;   /* d */", 'b   = "//";     // e'),
+            ("std::x = /* ; */ 1;", "y = 2;"): ("std::x  = /* ; */ 1;", "y       = 2;"),
+            ("(void)f (a, b);", "(void) f(cc, d);"): ("(void)f (a  , b );", "(void) f(cc , d );"),
+            ("p->f(a, b),", "p->f(c, d)"): ("p->f(a  , b ),", "p->f(c  , d )"),
+            ("if(a){}", "if (b) { c(); } /* d */"): ("if(a)   {       }", "if (b)  { c();  }   /* d */"),
+        }
+        for lines, expected in cases.items():
+            with self.subTest(lines=lines):
+                self.assertEqual(format_source(region(*lines)), region(*expected))
+                self.assertEqual(format_source(region(*expected)), region(*expected))
+
+    def test_what_is_left_unchanged(self) -> None:
+        cases = [
+            ("x  = 1;",),  # one line (D48)
+            ("x  = 1;", "f(a,  b);"),  # different schemas
+            ("f(a,  b);", "g(a,  b);"),  # different functions
+            ("f(a,  b);", "f(a,  b,  c);"),  # different numbers of arguments
+            ("f(a );", "f(bb );"),  # one argument
+            ("f(a, );", "f(b, );"),  # an empty argument
+            ("f(a,  b) + 1;", "f(a,  b) + 1;"),
+            ("return (a,  b);", "return (c,  d);"),
+            ("x  = 1;", "y  = 2,"),  # different ends
+            ("x  = 1", "y  = 2"),  # no end
+            ("x  = 1,", "y  = 2", "z  = 3,"),
+            ("x  = 1; y  = 2;", "x  = 1; y  = 2;"),  # two statements
+            ("int x  = 1, y;", "int z  = 1, y;"),
+            ("x  = ;", "y  = ;"),
+            ("= 1;", "= 2;"),
+            ("case A: x  = 1;", "case B: x  = 2;"),  # D43
+            ("if (a) x  = 1;", "if (b) x  = 2;"),
+            ("if (a)  { b(); } else { c(); }", "if (a)  { b(); } else { c(); }"),
+            ("if (a)  b = { c }", "if (b)  b = { c }"),
+            ("if (a)  { b(); } c", "if (a)  { b(); } c"),
+            ("if (a)  { b(); };", "if (a)  { b(); };"),
+            ("x  = (1;", "y  = 2);"),  # brackets
+            ("x  = (1];", "y  = 2;"),
+            ('x  = "1;', "y  = 2;"),  # an open literal or comment
+            ("x  = 1; /* a", "y  = 2; */"),
+            ("x  = 1; // a \\", "y  = 2;"),  # continued lines
+            ("#define A  1 \\", "+ 2"),
+            ("#define A", "#define B  1"),
+            ("#include  <a>", "#include  <b>"),
+            ("a  + b;", "c  + d;"),
+            (";", ";"),
+            ("1,  0,", "0,  1,"),
+        ]
+        for lines in cases:
+            with self.subTest(lines=lines):
+                text, tables, skipped = align_regions(region(*lines))
+                self.assertEqual((text, tables), (region(*lines), []))
+                self.assertEqual(
+                    [note.reason for note in skipped], ["no table or line group in this region"]
+                )  # D46
+                self.assertEqual(skipped[0].problems, [])
+
+    def test_tables_only_turns_it_off(self) -> None:
+        lines, table = region("a = 1;", "bb = 2;"), region("// a", "{1},")
+        aligned_lines, aligned_table = region("a   = 1;", "bb  = 2;"), region("//  a", "{   1   },")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.c"
+            for options, expected in {
+                (): aligned_lines + aligned_table,
+                ("--tables-only",): lines + aligned_table,
+            }.items():
+                with self.subTest(options=options):
+                    path.write_bytes((lines + table).encode())
+                    with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                        self.assertEqual(main([*options, "--dry-run", str(path)]), 1)
+                        self.assertEqual(main([*options, str(path)]), 0)
+                        self.assertEqual(main([*options, "--dry-run", str(path)]), 0)
+                    self.assertEqual(read(path), expected)
+                    self.assertEqual(stderr.getvalue().count("table should be aligned"), 1)
+                    self.assertEqual(stderr.getvalue().count("lines should be aligned"), 0 if options else 1)
+
+    def test_messages_tell_line_groups_from_tables(self) -> None:
+        # D53; with --tables-only the messages are about tables only
+        source = region("a = 1;", "bb = 2;") + region("// a", "{1},") + region("f();")
+        start = "Aligny-formatting 1 file\nFormatting [1/1] a.c ... "
+        table = "a.c:6:1: error: table should be aligned\n"
+        cases = {
+            ("-vv", "-n"): "ERROR (1 table, 1 line group found)\n"
+            "a.c:9: info: no table or line group in this region\n"
+            f"a.c:2:1: error: lines should be aligned\n{table}",
+            ("-vv", "-n", "--tables-only"): "ERROR (1 table found)\n"
+            "a.c:1: info: no table in this region\n"
+            f"a.c:9: info: no table in this region\n{table}",
+            ("-v", "--tables-only"): "OK (1 table found, 1 aligned)\n",
+            ("-v",): "OK (1 table, 1 line group found, 1 aligned)\n",
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.c"
+            path.write_bytes(source.encode())
+            for options, expected in cases.items():
+                with self.subTest(options=options), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                    main([*options, str(path)])
+                    self.assertEqual(stderr.getvalue().replace(str(path), "a.c"), start + expected)
+
+    def test_nothing_changes_outside_of_regions(self) -> None:
+        source = "a = 1;\nbbbbbb = 2;\n"
+        self.assertEqual(format_source(source), source)
+
+
+class SwitchTests(unittest.TestCase):
+    """``// aligny off`` and ``// aligny on`` (D41)."""
+
+    TABLE = region("// a", "{1},")
+    ALIGNED = region("//  a", "{   1   },")
+    BROKEN = region("// a, b", "{1},")
+
+    def test_spellings(self) -> None:
+        for off in ("// aligny off", "//aligny  off ", "\t/* aligny off */", "// aligny off: by hand"):
+            for on in ("// aligny on", "/* aligny on */", "// aligny on: again"):
+                with self.subTest(off=off, on=on):
+                    source = f"{off}\n{self.TABLE}{on}\n"
+                    self.assertEqual(format_source(source + self.TABLE), source + self.ALIGNED)
+
+    def test_other_comments_are_no_switch(self) -> None:
+        for comment in ("// aligny offers", "// aligny off regions stay", "x; // aligny off", "// aligny on"):
+            with self.subTest(comment=comment):
+                self.assertEqual(format_source(f"{comment}\n{self.TABLE}"), f"{comment}\n{self.ALIGNED}")
+
+    def test_off_without_on_lasts_to_the_end_of_the_file(self) -> None:
+        source = f"// aligny off\n{self.TABLE}{self.BROKEN}// clang-format off\n"
+        self.assertEqual(align_regions(self.TABLE + source)[0], self.ALIGNED + source)
+        self.assertEqual(align_regions(source), (source, [], []))  # nothing reported
+
+    def test_a_region_is_left_alone_if_aligny_is_off_in_any_part_of_it(self) -> None:
+        inside = region("// a", "// aligny off", "{1},", "// aligny on", "{2},")
+        ends_later = region("// a", "{1},", "// aligny off")
+        for source in (inside, f"{ends_later}{self.TABLE}// aligny on\n"):
+            with self.subTest(source=source):
+                text, tables, skipped = align_regions(source + self.TABLE)
+                self.assertEqual(text, source + self.ALIGNED)
+                self.assertEqual(len(tables), 1)
+                self.assertEqual(
+                    [(note.line, note.reason, note.problems) for note in skipped],
+                    [(1, '"aligny off" in this region', [])],
+                )
+
+
 class NewlineTests(unittest.TestCase):
     def test_crlf_and_missing_final_newline(self) -> None:
         source = "x;\r\n// clang-format off\r\n// a, b\r\n{1,2},\r\n// clang-format on"
@@ -679,10 +872,10 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual(
             err,
             "Aligny-formatting 3 files\n"
-            f"Formatting [1/3] {self.first} ... ERROR (1 table found)\n"
+            f"Formatting [1/3] {self.first} ... ERROR (1 table, 0 line groups found)\n"
             f"{self.first}:3:1: error: table should be aligned\n"
-            f"Formatting [2/3] {self.second} ... OK (1 table found)\n"
-            f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables found)\n",
+            f"Formatting [2/3] {self.second} ... OK (1 table, 0 line groups found)\n"
+            f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables, 0 line groups found)\n",
         )
 
     def test_verbose_formatting_prints_status_per_file(self) -> None:
@@ -691,9 +884,9 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual(
             err,
             "Aligny-formatting 3 files\n"
-            f"Formatting [1/3] {self.first} ... OK (1 table found, 1 aligned)\n"
-            f"Formatting [2/3] {self.second} ... OK (1 table found, 0 aligned)\n"
-            f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables found)\n",
+            f"Formatting [1/3] {self.first} ... OK (1 table, 0 line groups found, 1 aligned)\n"
+            f"Formatting [2/3] {self.second} ... OK (1 table, 0 line groups found, 0 aligned)\n"
+            f"Formatting [3/3] {self.plain} ... SKIPPED (0 tables, 0 line groups found)\n",
         )
         self.assertEqual(
             self.first.read_bytes(), b"int x;\r\n" + ALIGNED_TABLE.replace("\n", "\r\n").encode()
@@ -704,7 +897,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
         _, _, err = self.run_main("--verbose", str(self.second))
         self.assertEqual(
             err,
-            f"Aligny-formatting 1 file\nFormatting [1/1] {self.second} ... OK (2 tables found, 0 aligned)\n",
+            f"Aligny-formatting 1 file\nFormatting [1/1] {self.second} ... OK (2 tables, 0 line groups found, 0 aligned)\n",
         )
 
     def test_errors_exit_with_2_and_win_over_unaligned_tables(self) -> None:
@@ -714,7 +907,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
         self.assertEqual(
             err,
             "Aligny-formatting 2 files\n"
-            f"Formatting [1/2] {self.first} ... ERROR (1 table found)\n"
+            f"Formatting [1/2] {self.first} ... ERROR (1 table, 0 line groups found)\n"
             f"{self.first}:3:1: error: table should be aligned\n"
             f"Formatting [2/2] {missing} ... ERROR\n"
             f"aligny: file not found: {missing}\n",
@@ -730,7 +923,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
         passing = subprocess.run([*command, "--verbose"], input=ALIGNED_TABLE.encode(), capture_output=True)
         self.assertEqual(
             (passing.returncode, passing.stdout, passing.stderr.decode().strip()),
-            (0, b"", "Formatting [1/1] <stdin> ... OK (1 table found)"),
+            (0, b"", "Formatting [1/1] <stdin> ... OK (1 table, 0 line groups found)"),
         )
 
     def test_assumed_filename_names_stdin_in_messages(self) -> None:
@@ -749,7 +942,7 @@ class DryRunAndVerboseTests(unittest.TestCase):
             (
                 1,
                 [
-                    "Formatting [1/1] src/a.c ... ERROR (1 table found)",
+                    "Formatting [1/1] src/a.c ... ERROR (1 table, 0 line groups found)",
                     "src/a.c:2:1: error: table should be aligned",
                 ],
             ),
@@ -760,7 +953,8 @@ class DryRunAndVerboseTests(unittest.TestCase):
         result = subprocess.run(command, input=TABLE.encode(), capture_output=True, check=True)
         self.assertEqual(result.stdout, ALIGNED_TABLE.encode())
         self.assertEqual(
-            result.stderr.decode().strip(), "Formatting [1/1] <stdin> ... OK (1 table found, 1 aligned)"
+            result.stderr.decode().strip(),
+            "Formatting [1/1] <stdin> ... OK (1 table, 0 line groups found, 1 aligned)",
         )
 
     def test_without_verbose_formatting_prints_nothing(self) -> None:
@@ -779,8 +973,8 @@ class DryRunAndVerboseTests(unittest.TestCase):
         cases = {
             (): (0, errors),
             ("-n",): (1, errors),
-            ("-v",): (0, status + "SKIPPED (0 tables found)\n" + errors),
-            ("-vv", "-n"): (1, status + "ERROR (0 tables found)\n" + errors),
+            ("-v",): (0, status + "SKIPPED (0 tables, 0 line groups found)\n" + errors),
+            ("-vv", "-n"): (1, status + "ERROR (0 tables, 0 line groups found)\n" + errors),
         }
         for args, (code, err) in cases.items():
             with self.subTest(args=args):
@@ -788,11 +982,11 @@ class DryRunAndVerboseTests(unittest.TestCase):
 
     def test_regions_without_a_table_are_noted_only_with_vv(self) -> None:
         self.plain.write_bytes(b"// clang-format off\n#define A 1\n// clang-format on\n")
-        skipped = f"Aligny-formatting 1 file\nFormatting [1/1] {self.plain} ... SKIPPED (0 tables found)\n"
+        skipped = f"Aligny-formatting 1 file\nFormatting [1/1] {self.plain} ... SKIPPED (0 tables, 0 line groups found)\n"
         self.assertEqual(self.run_main("-v", str(self.plain)), (0, "", skipped))
         self.assertEqual(
             self.run_main("--verbose", "--verbose", str(self.plain)),
-            (0, "", skipped + f"{self.plain}:1: info: no table in this region\n"),
+            (0, "", skipped + f"{self.plain}:1: info: no table or line group in this region\n"),
         )
 
     def test_dry_run_notes_each_fix_under_its_error(self) -> None:
@@ -829,8 +1023,8 @@ class DryRunAndVerboseTests(unittest.TestCase):
             err.splitlines()[:3],
             [
                 "Aligny-formatting 2 files",
-                f"Formatting [1/2] {self.second} ... OK (1 table found)",
-                f"Formatting [2/2] {self.plain} ... ERROR (0 tables found)",
+                f"Formatting [1/2] {self.second} ... OK (1 table, 0 line groups found)",
+                f"Formatting [2/2] {self.plain} ... ERROR (0 tables, 0 line groups found)",
             ],
         )
         self.assertEqual(self.run_main(str(self.second), str(self.plain))[0], 0)
@@ -1166,29 +1360,38 @@ class ClangFormatTests(unittest.TestCase):
         self.assertEqual(assumed.stdout, project.stdout)
 
     @needs_clang_format
+    def test_like_lines_and_switches_after_clang_format(self) -> None:
+        # clang-format leaves the region to aligny, and what "aligny off" protects to itself
+        # (the markers are indented already: 23 keeps a comment before "off" where it is)
+        source = (
+            "void f(void) {\n"
+            "    // clang-format off\na=1; // x\nbbbbb = 2;\n    // clang-format on\n"
+            "y=1;\n"
+            "    // aligny off\n    // clang-format off\na  =1;\nb = 2;\n    // clang-format on\n"
+            "x=1;\n    // aligny on\n}\n"
+        )
+        command = [sys.executable, str(SCRIPT), "--stdin", "--clang-format", str(CLANG_FORMAT)]
+        command += ["--assume-filename", str(STYLE_DIR / "main.c")]
+        result = subprocess.run(command, input=source.encode(), capture_output=True, check=True)
+        self.assertEqual(
+            result.stdout.decode(),
+            "void f(void)\n{\n"
+            "    // clang-format off\n    a       = 1;    // x\n    bbbbb   = 2;\n    // clang-format on\n"
+            "    y = 1;\n    // aligny off\n    // clang-format off\na  =1;\nb = 2;\n    // clang-format on\n"
+            "    x = 1;\n    // aligny on\n}\n",
+        )
+
+    @needs_clang_format
     def test_rows_follow_marker_indent_from_project_style(self) -> None:
         # tests/data/clang_format/.clang-format sets IndentWidth: 4 and AlignArrayOfStructures: Left.
-        # Up to clang-format 17 that option indents the markers of a table with two or more
-        # rows by 2 instead of 4; from 18 on they get 4. In a function body they always get 4.
-        # Either way aligny aligns the rows to wherever clang-format put the "off" marker.
-        # Tab stops count from the start of the line, so the columns depend on that indent.
-        tables = {
-            2: (
-                "  // clang-format off\n"
-                "  //    name    , value\n"
-                '  {     "temp"  , { .analog     = 21.5f }   },\n'
-                '  {     "door"  , { .digital    = 1u    }   },\n'
-                "  // clang-format on\n"
-            ),
-            4: (
-                "    // clang-format off\n"
-                "    //  name    , value\n"
-                '    {   "temp"  , { .analog     = 21.5f }   },\n'
-                '    {   "door"  , { .digital    = 1u    }   },\n'
-                "    // clang-format on\n"
-            ),
-        }
-        table = tables[2 if clang_format_major(CLANG_FORMAT) <= 17 else 4]
+        # aligny aligns the rows to wherever clang-format put the "off" marker.
+        table = (
+            "    // clang-format off\n"
+            "    //  name    , value\n"
+            '    {   "temp"  , { .analog     = 21.5f }   },\n'
+            '    {   "door"  , { .digital    = 1u    }   },\n'
+            "    // clang-format on\n"
+        )
         source = (
             "static const signal_t signals[] =\n{\n"
             "    // clang-format off\n    // name, value\n"
