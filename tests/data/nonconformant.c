@@ -314,6 +314,17 @@ if (c)  { d(); } else { e(); }
 // clang-format on
 // aligny on: the next region is checked again
 
+/* Struct members without a /**< ... */ comment, or with another kind (D56, D64). */
+typedef struct
+{
+    // clang-format off
+    uint32_t handle; /**< Handle */
+    uint32_t count;
+    uint32_t mode; ///< Mode
+    uint32_t speed; // rpm
+    // clang-format on
+} motor_t;
+
 /* Nested "off" marker before "on". */
 // clang-format off
 // a, b

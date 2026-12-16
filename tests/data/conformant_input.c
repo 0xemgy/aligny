@@ -335,3 +335,33 @@ static void limit(void)
     if (!ready) {}
     // clang-format on
 }
+
+/* 14e. Struct members (D54-D59): names on a tab stop, "*"s hanging before them, "*const"
+ *      with the type; arrays, bitfields, attributes and macros in the type; every member
+ *      has a /**< ... */ comment (D56). */
+typedef struct
+{
+    // clang-format off
+    uint32_t handle; /**< Handle */
+    const motor_config_t * config; /**< Configuration */
+    const char *const *names; /**< Names */
+    int *const p; /**< Constant pointer */
+    char **pp; /**< Pointer to pointer */
+    uint8_t buffer[BUFFER_SIZE]; /**< Buffer */
+    uint32_t mode:3; /**< Mode */
+    [[deprecated]] volatile uint32_t old; /**< Old value */
+    PACKED(4) _Atomic(int) count; /**< Count */
+    // clang-format on
+} motor_t;
+
+/* 14f. Multi-line macros (D60-D63): each one's "\" on the tab stop after its widest line,
+ *      the last line left out; the other lines form a line group of their own. */
+// clang-format off
+#define MOTOR_COUNT 2
+#define MOTOR_INIT(m) \
+    do { \
+	(m)->speed = 0; \
+        (m)->state = MOTOR_STATE_IDLE; \
+    } while (0)
+#define MOTOR_MAX_SPEED 8000
+// clang-format on

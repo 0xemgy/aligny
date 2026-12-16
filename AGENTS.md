@@ -100,6 +100,7 @@ apart:
   two; X macros too. Different functions or one argument looked bad on the firmware's code.
 - one-line `if (...) { ... }` without `else`; only the braces are aligned, not what is in
   them or in the condition (D47).
+- struct member `type name;` with a mandatory `/**< ... */` comment (see below).
 
 One-line `case`s are left out (D43). Each part starts on `stop_after` the widest part before
 it, `;`/`,` follow directly (D44: `8000, // rpm`, unlike in tables), and trailing comments
@@ -108,9 +109,9 @@ split the region (D45). A single line of code stays unchanged (D48). Lines take 
 indentation of the `off` marker, but `#define`s and the comments between them start in the
 first column, where clang-format puts them outside of regions (D52).
 A region that fits no schema is left unchanged without an error, only noted with `-vv`
-(D46): such regions often hold code formatted by hand. Messages call such a
-region a line group and count it apart from the tables (`lines should be aligned`, D53;
-`TableInfo.like_lines`). `--tables-only` turns them off (the user asked for a switch,
+(D46): such regions often hold code formatted by hand. Messages call a region of like lines
+a line group and count it apart from the tables (`lines should be aligned`, D53;
+`TableInfo.like_lines`). `--tables-only` turns line groups off (the user asked for a switch,
 on by default).
 
 `// aligny off` / `// aligny on` (D41): nothing between them changes or is reported, to the
@@ -119,6 +120,45 @@ switched off is left alone as a whole.
 The markers stand on a line of their own, never on clang-format's marker line (D50).
 Patterns given by the user, such as `// aligny: REGEX` with a tab stop per group, were
 considered and put off until the fixed schemas fall short on real code (D51).
+
+### Struct members and `\` macros (D54-D64)
+
+Trigger: a struct of `type name; /**< ... */` lines in an `off` region fit no schema.
+Running clang-format with `ColumnLimit: 0` on the regions (`--lines`, whole file as
+context) worked in 0.05 s, but the user found a second call per file too expensive in
+bulk, and libclang would break the standard-library-only rule, so aligny parses these
+lines itself (D58 c).
+
+- Member schema (`split_member`, D54 a, D57 a): `[attributes/qualifiers/macros] type
+  [*...] name [[...]...] [: N]; /**< ... */`. The name is the last word before the
+  arrays, the bitfield's `:` and `;`; the type, with the insides of its brackets taken
+  out, must match `MEMBER_TYPE_RE` (words, `word(...)`, leading `[[...]]`, `*`).
+  Covered: plain, qualifiers, multi-word types, pointers, arrays (also `[]`), arrays of
+  pointers, bitfields, `_Alignas`/`alignas`, leading attributes, macros in the type,
+  `typeof`. Not covered: pointer to array, function pointers, several declarators,
+  unnamed bitfields, nested struct/union, trailing attributes, `_Static_assert`, a macro
+  as the whole member. A line starting with `[[` is no table row (`starts_like_row`).
+- Pointers like clang-format (D55 a, D59 a): names on `stop_after` the widest type plus
+  its hanging `*`s; the `*`s right before the name hang to its left (`* * p` becomes
+  `**p`); a `*const`/`*restrict` right before the name stays with the type
+  (`int *const          p;`). Bitfields: `:` on `stop_after` the widest name of all
+  members (arrays included), one space, the width; members without one end at the name.
+- The `/**< ... */` comment is mandatory (D56 a): if all lines of code of a region are
+  members but one lacks it or has another kind (`///<`, `//`, `/* */`), the region is left
+  unchanged with `error: line group left unchanged: ...` per member (`member_problems`,
+  `Skipped.like_lines`), unlike D46. `///<` is not rewritten either (D64 b, unlike D34).
+  Members among other lines fit no schema and get no error. A single member is no group
+  (D48) and gets no error either (D65 a).
+- `\` continuations (`macro_spans`, `align_macro`; D60, D61 a): a macro is a `#` line
+  ending with `\` and the lines up to the first one without `\`. Each one's `\` go on
+  `stop_after` its widest line with `\` (tabs expanded), like clang-format's
+  `AlignEscapedNewlinesLeft` (the last line does not count) but on a tab stop; nothing
+  else of it changes (D62 a). Other lines ending with `\` are no macro. A macro that does
+  not end before `on` leaves the region unchanged. The other lines of the region are a
+  line group as before; macros do not split it, and their lines never make a region
+  look like a table (`holds_table`). Each macro counts as one line group (D63 a): in
+  `line groups found`, as `lines should be aligned` in dry runs, and `--tables-only`
+  turns it off.
 
 ## Alignment rules (the user's spec; keep them)
 
@@ -282,7 +322,9 @@ uv run ruff check; uv run ruff format
   branch that adds conformant cases stops with "the versions give different output";
   compare with those blocks left out (patch `bench.test_case_blocks`) and check that
   the new cases are the only difference.
-  Run it before and after changes to parsing or layout, and on an idle machine.
+  Run it before and after changes to parsing or layout, and on an idle machine. A 0 in its
+  `tables` column means that the input is no longer conformant and nothing was aligned
+  (happened after D39).
 - When writing expected output in tests, generate it with aligny and check the columns
   against the rules (e.g. with a small script printing comma positions) instead of
   counting by hand.
