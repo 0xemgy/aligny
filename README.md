@@ -85,6 +85,8 @@ A region without a table is aligned too if all its lines of code follow the same
 - `#define NAME value`, also with parameters
 - calls of one function with the same number of arguments, at least two (also X macros)
 - one-line `if (...) { ... }` without `else`
+- struct members, `type name;`, also with qualifiers, pointers, arrays, bitfields,
+  attributes and macros in the type, each with a `/**< ... */` comment
 
 ```c
     // clang-format off
@@ -107,12 +109,39 @@ A region without a table is aligned too if all its lines of code follow the same
     if (mode == MODE_OFF)   { duty = 0;             }   // off
     if (speed > SPEED_MAX)  { speed = SPEED_MAX;    }   // limit
     // clang-format on
+
+    // clang-format off
+    uint32_t                handle;             /**< Handle */
+    const motor_config_t   *config;             /**< Configuration */
+    uint8_t                 buffer[8];          /**< Buffer */
+    uint32_t                mode        : 3;    /**< Mode */
+    // clang-format on
 ```
 
 Blank lines and comment lines in between are kept, and the whole region is aligned
 together. Everything else is left unchanged without an error (`-vv` notes it): a single
 line of code, lines of different schemas, or a statement over several lines.
-`--tables-only` turns this off, so that only tables are aligned.
+Struct members are the exception: if every line of a region is a member, each one must
+have a `/**< ... */` comment (not `///<`), and a member without one is an error.
+Function pointers, several names in one declaration and unnamed bitfields are no members.
+
+The `\` of a macro over several lines go on the tab stop after its widest line (the last
+one, without `\`, does not count); the rest of the macro is not changed. Each such macro
+is a line group of its own, and the other lines of its region are aligned as above:
+
+```c
+// clang-format off
+#define MOTOR_COUNT     2
+#define MOTOR_INIT(m)                   \
+    do {                                \
+        (m)->speed = 0;                 \
+        (m)->state = MOTOR_STATE_IDLE;  \
+    } while (0)
+#define MOTOR_MAX_SPEED 8000
+// clang-format on
+```
+
+`--tables-only` turns all of this off, so that only tables are aligned.
 
 ### Switching aligny off
 

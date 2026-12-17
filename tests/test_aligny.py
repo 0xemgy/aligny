@@ -619,13 +619,27 @@ class LikeLineTests(unittest.TestCase):
             ("x  = (1];", "y  = 2;"),
             ('x  = "1;', "y  = 2;"),  # an open literal or comment
             ("x  = 1; /* a", "y  = 2; */"),
-            ("x  = 1; // a \\", "y  = 2;"),  # continued lines
-            ("#define A  1 \\", "+ 2"),
+            ("x  = 1; // a \\", "y  = 2;"),  # continued lines that are no macro
+            ("#define A  1 \\",),  # a macro that does not end in the region
             ("#define A", "#define B  1"),
             ("#include  <a>", "#include  <b>"),
             ("a  + b;", "c  + d;"),
             (";", ";"),
             ("1,  0,", "0,  1,"),
+            ("int  (*f)(void); /**< a */", "int  (*g)(void); /**< b */"),  # not members (D57)
+            ("int  (*a)[2]; /**< a */", "int  (*b)[2]; /**< b */"),
+            ("int  a, b; /**< a */", "int  c, d; /**< b */"),
+            ("int  : 3; /**< a */", "int  : 0; /**< b */"),
+            ("int  a __attribute__((packed)); /**< a */", "int  b; /**< b */"),
+            ("int  a : ; /**< a */", "int  b; /**< b */"),
+            ("int  a[2] b; /**< a */", "int  b; /**< b */"),
+            ("(void)  a; /**< a */", "int  b; /**< b */"),
+            ("a  + b; /**< a */", "int  b; /**< b */"),
+            ("a.b  c; /**< a */", "int  b; /**< b */"),
+            ("a  ? b; /**< a */", "int  b; /**< b */"),
+            ("return  a; /**< a */", "return  b; /**< b */"),
+            ("x  y;", "z  = 1;"),  # a member among other lines: no error (D56)
+            ("int  a;",),  # a single member: no group, no error (D48, D65)
         ]
         for lines in cases:
             with self.subTest(lines=lines):
@@ -681,6 +695,130 @@ class LikeLineTests(unittest.TestCase):
     def test_nothing_changes_outside_of_regions(self) -> None:
         source = "a = 1;\nbbbbbb = 2;\n"
         self.assertEqual(format_source(source), source)
+
+
+class MemberTests(unittest.TestCase):
+    """Struct members (D54-D59, D64)."""
+
+    def test_members_line_up(self) -> None:
+        cases = {
+            ("uint32_t  x; /**< a */", "const foo_t * p; /**< b */"): (
+                "uint32_t        x;  /**< a */",
+                "const foo_t    *p;  /**< b */",
+            ),
+            # "*const" before the name stays with the type, "*"s hang (D55, D59)
+            ("int *const p; /**< a */", "char * * pp; /**< b */", "const char *const *n; /**< c */"): (
+                "int *const          p;  /**< a */",
+                "char              **pp; /**< b */",
+                "const char *const  *n;  /**< c */",
+            ),
+            # arrays and bitfields (D57)
+            ("uint8_t buf[4][N]; /**< a */", "uint32_t mode:3; /**< b */", "uint8_t data[]; /**< c */"): (
+                "uint8_t     buf[4][N];          /**< a */",
+                "uint32_t    mode        : 3;    /**< b */",
+                "uint8_t     data[];             /**< c */",
+            ),
+            (
+                "[[deprecated]] int a; /**< a */",
+                "PACKED(4) _Atomic(int) b; /**< b */",
+                "_Alignas(8) struct s c; /**< c */",
+                "typeof(x) *d; /**< d */",
+            ): (
+                "[[deprecated]] int      a;  /**< a */",
+                "PACKED(4) _Atomic(int)  b;  /**< b */",
+                "_Alignas(8) struct s    c;  /**< c */",
+                "typeof(x)              *d;  /**< d */",
+            ),
+        }
+        for lines, expected in cases.items():
+            with self.subTest(lines=lines):
+                self.assertEqual(format_source(region(*lines)), region(*expected))
+                self.assertEqual(format_source(region(*expected)), region(*expected))
+
+    def test_every_member_needs_a_doxygen_comment(self) -> None:
+        # D56, D64: the region is left unchanged with an error per member
+        lines = ("int  a; /**< a */", "int  b;", "int  c; ///< c", "int  d; // d", "int  e; /* e */")
+        text, tables, skipped = align_regions(region(*lines, indent="    "))
+        self.assertEqual((text, tables), (region(*lines, indent="    "), []))
+        self.assertEqual(
+            [(p.line, p.column, p.span, p.reason, p.hint) for p in skipped[0].problems],
+            [
+                (3, 6, 1, "member without a /**< ... */ comment", 'add "/**< ... */" after ";"'),
+                (4, 8, 6, "member comment is not /**< ... */", 'write "/**< ... */"'),
+                (5, 8, 4, "member comment is not /**< ... */", 'write "/**< ... */"'),
+                (6, 8, 7, "member comment is not /**< ... */", 'write "/**< ... */"'),
+            ],
+        )
+        self.assertEqual(
+            describe_skipped("a.c", skipped[0])[:4],
+            [
+                "a.c:3:7: error: line group left unchanged: member without a /**< ... */ comment",
+                "    3 | int  b;",
+                "      |       ^",
+                'a.c:3:7: note: add "/**< ... */" after ";"',
+            ],
+        )
+
+    def test_messages_and_exit_codes(self) -> None:
+        many = [f"int  m{k};" for k in range(7)]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a.c"
+            path.write_bytes(region(*many).encode())
+            with contextlib.redirect_stderr(io.StringIO()) as stderr:
+                self.assertEqual(main(["-n", str(path)]), 1)
+                self.assertEqual(main([str(path)]), 0)
+                self.assertEqual(main(["--tables-only", "-n", str(path)]), 0)
+            output = stderr.getvalue().replace(str(path), "a.c")
+            self.assertEqual(output.count("error: line group left unchanged"), 10)
+            self.assertIn("a.c:7: note: 2 more problems in this line group not shown", output)
+            self.assertEqual(read(path), region(*many))
+
+
+class MacroTests(unittest.TestCase):
+    """The "\\" of multi-line macros (D60-D63)."""
+
+    def test_backslashes_go_on_the_tab_stop_after_the_widest_line(self) -> None:
+        lines = ("#define FOO(a) \\", "    do { \\", "\tx = (a);\\", "    } while (0)")
+        expected = ("#define FOO(a)  \\", "    do {        \\", "\tx = (a);    \\", "    } while (0)")
+        self.assertEqual(format_source(region(*lines)), region(*expected))
+        self.assertEqual(format_source(region(*expected)), region(*expected))
+        # the last line does not count, the body does not change (D62)
+        lines = ("  #  define A(x)  \\", "\\", "  x + a_very_long_name_here")
+        expected = ("  #  define A(x)    \\", "                    \\", "  x + a_very_long_name_here")
+        self.assertEqual(format_source(region(*lines)), region(*expected))
+
+    def test_each_macro_is_a_line_group_and_the_other_lines_are_one(self) -> None:
+        # D61, D63
+        source = region(
+            "#define A 1",
+            "#define B(x) \\",
+            "    {x} \\",
+            "    + 1",
+            "// c",
+            "#define CC 2",
+            "#define D \\",
+            "    2",
+        )
+        expected = region(
+            "#define A   1",
+            "#define B(x)    \\",
+            "    {x}         \\",
+            "    + 1",
+            "// c",
+            "#define CC  2",
+            "#define D   \\",
+            "    2",
+        )
+        text, tables, skipped = align_regions(source)
+        self.assertEqual((text, skipped), (expected, []))
+        self.assertEqual([(table.line, table.changed) for table in tables], [(2, True), (3, True), (8, True)])
+        self.assertEqual([table.line for table in align_regions(expected)[1]], [2, 3, 8])
+        self.assertFalse(any(table.changed for table in align_regions(expected)[1]))
+        # with other lines that fit no schema, only the macros are aligned
+        source = region("x = 1;", "f(a, b);", "#define B \\", "    1")
+        self.assertEqual(format_source(source), region("x = 1;", "f(a, b);", "#define B   \\", "    1"))
+        # --tables-only leaves them alone
+        self.assertEqual(align_regions(source, tables_only=True)[0], source)
 
 
 class SwitchTests(unittest.TestCase):

@@ -142,11 +142,23 @@ nonconformant.c:283: info: no table or line group in this region
 nonconformant.c:289: info: no table or line group in this region
 nonconformant.c:295: info: no table or line group in this region
 nonconformant.c:301: info: "aligny off" in this region
-nonconformant.c:320:1: error: table left unchanged: a second "clang-format off" before "clang-format on"
-  320 | // clang-format off
+nonconformant.c:322:19: error: line group left unchanged: member without a /**< ... */ comment
+  322 |     uint32_t count;
+      |                   ^
+nonconformant.c:322:19: note: add "/**< ... */" after ";"
+nonconformant.c:323:20: error: line group left unchanged: member comment is not /**< ... */
+  323 |     uint32_t mode; ///< Mode
+      |                    ^~~~~~~~~
+nonconformant.c:323:20: note: write "/**< ... */"
+nonconformant.c:324:21: error: line group left unchanged: member comment is not /**< ... */
+  324 |     uint32_t speed; // rpm
+      |                     ^~~~~~
+nonconformant.c:324:21: note: write "/**< ... */"
+nonconformant.c:331:1: error: table left unchanged: a second "clang-format off" before "clang-format on"
+  331 | // clang-format off
       | ^
-nonconformant.c:320:1: note: add "// clang-format on" before this line, or remove it
-nonconformant.c:326:1: error: table left unchanged: no "clang-format on" after this "clang-format off"
-  326 | // clang-format off
+nonconformant.c:331:1: note: add "// clang-format on" before this line, or remove it
+nonconformant.c:337:1: error: table left unchanged: no "clang-format on" after this "clang-format off"
+  337 | // clang-format off
       | ^
-nonconformant.c:326:1: note: add "// clang-format on" after the table
+nonconformant.c:337:1: note: add "// clang-format on" after the table

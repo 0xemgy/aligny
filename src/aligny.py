@@ -111,6 +111,13 @@ DEFINE_RE = re.compile(r"^(#[ \t]*define)\s+([A-Za-z_]\w*(?:\([^()]*\))?)\s+(\S.
 IF_RE = re.compile(r"^if\s*\(")
 CALL_RE = re.compile(r"^((?:\(\s*void\s*\)\s*)?[A-Za-z_]\w*(?:\s*(?:\.|->|::)\s*[A-Za-z_]\w*)*)\s*\(")
 KEYWORD_RE = re.compile(r"^(?:if|else|for|while|do|switch|case|default|return|goto|sizeof)\b")
+# A member's type once the insides of its brackets are taken out: words (qualifiers, macros,
+# "struct x"), "()" after a word (attributes, "_Alignas(8)", "typeof(x)"), "[]" (C23
+# attributes) and "*"s.
+MEMBER_TYPE_RE = re.compile(r"^(?:\[\]\s*)*[A-Za-z_]\w*(?:\s*(?:[A-Za-z_]\w*|\(\)|\*))*$")
+NAME_END_RE = re.compile(r"(?<!\w)[A-Za-z_]\w*$")
+HANGING_STARS_RE = re.compile(r"\*(?:\s*\*)*$")
+MEMBER_COMMENT_RE = re.compile(r"^/\*\*<.*\*/$")  # D56: the only comment a member may have
 
 HEADER_LEAD = "// "  # the header's first label needs room after "//"
 DESIGNATED_LEAD = "= { "  # exactly one space between "=" and "{"
@@ -251,6 +258,7 @@ class Skipped:
     line: int  # 1-based line of the first problem, or of the "off" marker
     reason: str  # the first problem's reason, or that the region holds no table
     problems: list[Problem] = field(default_factory=list)
+    like_lines: bool = False  # a group of like lines (members, D56), not a table
 
 
 @dataclass
@@ -1337,16 +1345,20 @@ def layout_table(table: Table, base: int, tab_width: int) -> tuple[list[str], li
 
 # --------------------------------------------------------------------------- like lines
 # Regions without a table whose lines follow one schema (D43, D47, D49): assignments,
-# "#define"s, calls of one function, or one-line "if"s.
+# "#define"s, calls of one function, one-line "if"s, or struct members (D54-D59). The
+# "\" of multi-line macros are aligned per macro (D60-D63).
 
 
 @dataclass
 class LikeLine:
     """A line cut where the lines of its region line up: at "=", a define's value, the
-    commas and ")" of a call, or the braces after ``if (...)``."""
+    commas and ")" of a call, the braces after ``if (...)``, or a member's name and
+    bitfield width."""
 
     schema: tuple[str | int, ...]  # the lines of a region are aligned only if it is the same
-    parts: list[str]  # the first leads the line, each other one starts on a tab stop
+    # the first leads the line, each other one starts on a tab stop; a member's are its
+    # type, the "*"s that hang before its name, its name and arrays, and its width or ""
+    parts: list[str]
     end: str = ""  # the ";" or "," that ends the line, or ""
     comment: str = ""  # trailing "// ..." or "/* ... */" comment, or ""
 
@@ -1404,7 +1416,12 @@ def parse_like_line(content: str) -> LikeLine | None:
         code = code[:-1].rstrip()
     if any(token[0] in LINE_ENDS for token in tokens):  # several statements or entries
         return None
-    cells = split_if(code, tokens, end) or split_call(code) or split_assignment(code, tokens)
+    cells = (
+        split_if(code, tokens, end)
+        or split_call(code)
+        or split_assignment(code, tokens)
+        or (split_member(code, tokens) if end == ";" else None)
+    )
     return None if cells is None else LikeLine(*cells, end, comment)
 
 
@@ -1451,6 +1468,73 @@ def split_assignment(code: str, tokens: list[re.Match[str]]) -> Cut | None:
     return ("assignment",), [target, f"{operator[0]} {value}"]
 
 
+def split_member(code: str, tokens: list[re.Match[str]]) -> Cut | None:
+    """A struct member, ``type name;`` (D54, D57): the name is the last word before its
+    arrays, bitfield width and ";", the type all before it. The "*"s right before the name
+    hang to its left, but a ``*const`` there stays with the type, as in clang-format
+    (D55, D59). Function pointers, several names and unnamed bitfields do not fit."""
+    if KEYWORD_RE.match(code):
+        return None
+    head, width = code, ""
+    colon = next((token for token in tokens if token[0] == ":"), None)
+    if colon is not None:
+        head, width = code[: colon.start()].rstrip(), code[colon.end() :].strip()
+        tokens = [token for token in tokens if token.start() < colon.start()]
+    stop = len(head)  # the arrays start here
+    while len(tokens) >= 2 and tokens[-1][0] == "]" and tokens[-1].end() == stop and tokens[-2][0] == "[":
+        stop = len(code[: tokens[-2].start()].rstrip())
+        tokens = tokens[:-2]
+    name = NAME_END_RE.search(code, 0, stop)
+    if name is None or (colon is not None and not width):
+        return None
+    tokens = [token for token in tokens if token.start() < name.start()]
+    if any(token[0] not in "()[]" for token in tokens):
+        return None
+    masked, last = "", 0  # the type without what is inside its brackets
+    for opener, closer in zip(tokens[::2], tokens[1::2], strict=True):
+        masked += code[last : opener.end()]
+        last = closer.start()
+    masked = (masked + code[last : name.start()]).strip()
+    stars = HANGING_STARS_RE.search(masked)
+    hang = "*" * stars[0].count("*") if stars else ""
+    if not MEMBER_TYPE_RE.match(masked[: stars.start()].rstrip() if stars else masked):
+        return None
+    prefix = code[: name.start()].rstrip()
+    if stars:
+        prefix = HANGING_STARS_RE.sub("", prefix).rstrip()
+    return ("member",), [prefix, hang, code[name.start() : len(head)], width]
+
+
+def member_problems(rows: dict[int, LikeLine], contents: list[str], number: int) -> list[Problem]:
+    """A member without a ``/**< ... */`` comment, or with another kind (D56, D64);
+    ``number`` is the 1-based line of ``contents[0]``."""
+    problems = []
+    for k, row in rows.items():
+        content = contents[k]
+        if not row.comment:
+            column = len(content.rstrip())
+            problems.append(
+                Problem(
+                    "member without a /**< ... */ comment",
+                    number + k,
+                    column - 1,
+                    hint='add "/**< ... */" after ";"',
+                )
+            )
+        elif not MEMBER_COMMENT_RE.match(row.comment):
+            column = content.rindex(row.comment)
+            problems.append(
+                Problem(
+                    "member comment is not /**< ... */",
+                    number + k,
+                    column,
+                    len(row.comment),
+                    hint='write "/**< ... */"',
+                )
+            )
+    return problems
+
+
 def ends_match(lines: list[LikeLine]) -> bool:
     """Whether the lines end alike: all with ";", all with ",", or all with neither, which
     an assignment cannot. The last entry of a list may lack its ","."""
@@ -1466,20 +1550,88 @@ def is_comment_line(text: str) -> bool:
     return cut is not None and not cut[0] and bool(cut[1])
 
 
-def align_like_lines(lines: list[str], base: int, tab_width: int) -> tuple[list[str], int] | None:
-    """Align a region whose lines of code all follow one schema; also return the index of
-    the first one. None if they do not, or if there is only one (D48).
+def macro_spans(contents: list[str]) -> list[range] | None:
+    """The lines of each multi-line macro, from its "#" line to the first one that does
+    not end with "\\"; None if one does not end in the region."""
+    spans = []
+    k = 0
+    while k < len(contents):
+        if contents[k].lstrip().startswith("#") and continues(contents[k]):
+            end = next((j for j in range(k + 1, len(contents)) if not continues(contents[j])), None)
+            if end is None:
+                return None
+            spans.append(range(k, end + 1))
+            k = end
+        k += 1
+    return spans
 
-    Blank lines and comment lines between them are kept, and do not split the region
+
+def continues(content: str) -> bool:
+    """Whether a line without its line ending continues on the next one."""
+    return content.rstrip().endswith("\\")
+
+
+def align_macro(lines: list[str], tab_width: int) -> list[str]:
+    """Put the "\\" of a multi-line macro on the tab stop after its widest line, the last
+    one left out, as clang-format's AlignEscapedNewlines: Left (D60). Nothing else of it
+    changes (D62)."""
+    bodies = [split_eol(line)[0].rstrip()[:-1].rstrip() for line in lines[:-1]]
+    widths = [len(body.expandtabs(tab_width)) for body in bodies]
+    column = stop_after(max(widths), tab_width)
+    return [
+        body + " " * (column - width) + "\\" + split_eol(line)[1]
+        for body, width, line in zip(bodies, widths, lines, strict=False)
+    ] + lines[-1:]
+
+
+def align_like_lines(
+    lines: list[str], base: int, tab_width: int, number: int
+) -> tuple[list[str], list[tuple[int, bool]]] | None:
+    """Align a region's line groups: its lines of code if they all follow one schema, and
+    each multi-line macro (D61, D63). Also return the index of each group's first line and
+    whether aligning it changed anything. None if the region has no group.
+
+    The lines of code are no group if they do not follow one schema, or if there is only
+    one (D48); they are then left unchanged. Members without a ``/**< ... */`` comment
+    raise NotConformant (D56); ``number`` is the 1-based line of ``lines[0]``.
+    """
+    contents = [split_eol(line)[0] for line in lines]
+    spans = macro_spans(contents)
+    if spans is None:
+        return None
+    out = list(lines)
+    groups = []
+    in_macros = {k for span in spans for k in span}
+    group = align_lines_of_code(lines, contents, in_macros, base, tab_width, number)
+    if group is not None:
+        aligned, first = group
+        changed = any(out[k] != text for k, text in aligned.items())
+        for k, text in aligned.items():
+            out[k] = text
+        groups.append((first, changed))
+    for span in spans:
+        aligned_macro = align_macro(lines[span.start : span.stop], tab_width)
+        groups.append((span.start, aligned_macro != lines[span.start : span.stop]))
+        out[span.start : span.stop] = aligned_macro
+    return (out, sorted(groups)) if groups else None
+
+
+def align_lines_of_code(
+    lines: list[str], contents: list[str], skip: set[int], base: int, tab_width: int, number: int
+) -> tuple[dict[int, str], int] | None:
+    """Align the lines of a region, except those in ``skip``, if all their lines of code
+    follow one schema: return the new lines by index, and the index of the first line of
+    code. None if they do not, or if there is only one (D48).
+
+    Blank lines and comment lines between them are kept, and do not split the group
     (D45). Lines get the indentation of the "off" marker, except "#define"s and the
     comments between them, which start in the first column (D52).
     """
-    contents = [split_eol(line)[0] for line in lines]
     parsed: dict[int, LikeLine] = {}
     schema = None
     for k, content in enumerate(contents):
         text = content.strip()
-        if not text or is_comment_line(text):
+        if k in skip or not text or is_comment_line(text):
             continue
         line = parse_like_line(content)
         if line is None or (schema is not None and line.schema != schema):
@@ -1489,27 +1641,58 @@ def align_like_lines(lines: list[str], base: int, tab_width: int) -> tuple[list[
     rows = list(parsed.values())
     if len(rows) < 2 or not ends_match(rows):
         return None
+    if schema == ("member",) and (problems := member_problems(parsed, contents, number)):
+        raise NotConformant.of(problems)
 
     indent = "" if schema == ("define",) else " " * base
-    bodies = [indent + row.parts[0] for row in rows]
-    for part in range(1, len(rows[0].parts)):
-        column = stop_after(max(map(len, bodies)), tab_width)
-        bodies = [pad(body, column) + row.parts[part] for body, row in zip(bodies, rows, strict=True)]
+    layout = layout_members if schema == ("member",) else layout_parts
+    bodies = layout(rows, indent, tab_width)
     bodies = [body + row.end for body, row in zip(bodies, rows, strict=True)]
     column = stop_after(max(map(len, bodies)), tab_width)
     aligned = iter(
         pad(body, column) + row.comment if row.comment else body
         for body, row in zip(bodies, rows, strict=True)
     )
-    out = []
+    out = {}
     for k, (line, content) in enumerate(zip(lines, contents, strict=True)):
+        if k in skip:
+            continue
         text = content.strip()
         if k in parsed:
             text = next(aligned)
         elif text:
             text = indent + text
-        out.append(text + split_eol(line)[1])
+        out[k] = text + split_eol(line)[1]
     return out, next(iter(parsed))
+
+
+def layout_parts(rows: list[LikeLine], indent: str, tab_width: int) -> list[str]:
+    """Each part of the lines on the tab stop after the widest text before it."""
+    bodies = [indent + row.parts[0] for row in rows]
+    for part in range(1, len(rows[0].parts)):
+        column = stop_after(max(map(len, bodies)), tab_width)
+        bodies = [pad(body, column) + row.parts[part] for body, row in zip(bodies, rows, strict=True)]
+    return bodies
+
+
+def layout_members(rows: list[LikeLine], indent: str, tab_width: int) -> list[str]:
+    """The names on the tab stop after the widest type, their "*"s hanging before them
+    (D55); a bitfield's ":" on the stop after the widest name, one space before its width
+    (D57). Members without a width end at their name."""
+    types = [indent + row.parts[0] for row in rows]
+    widest = max(len(text) + len(row.parts[1]) for text, row in zip(types, rows, strict=True))
+    column = stop_after(widest, tab_width)
+    bodies = [
+        pad(text, column - len(row.parts[1])) + row.parts[1] + row.parts[2]
+        for text, row in zip(types, rows, strict=True)
+    ]
+    if any(row.parts[3] for row in rows):
+        column = stop_after(max(map(len, bodies)), tab_width)
+        bodies = [
+            f"{pad(body, column)}: {row.parts[3]}" if row.parts[3] else body
+            for body, row in zip(bodies, rows, strict=True)
+        ]
+    return bodies
 
 
 # --------------------------------------------------------------------------- regions
@@ -1617,14 +1800,23 @@ def align_regions(
         except NotConformant as exc:
             if nested is not None or holds_table(region):
                 skipped.append(skipped_region(exc.problems, lines, tab_width))
-            elif not tables_only and (like := align_like_lines(region, base, tab_width)) is not None:
-                aligned, first = like
-                column = start_column(region[first], tab_width)
-                tables.append(TableInfo(i + 2 + first, column, aligned != region, like_lines=True))
-                region = aligned
+            elif tables_only:
+                skipped.append(Skipped(i + 1, "no table in this region"))
             else:
-                missing = "no table" if tables_only else "no table or line group"
-                skipped.append(Skipped(i + 1, f"{missing} in this region"))  # D46
+                try:
+                    like = align_like_lines(region, base, tab_width, i + 2)
+                except NotConformant as members:  # D56
+                    skipped.append(skipped_region(members.problems, lines, tab_width, like_lines=True))
+                    like = None
+                else:
+                    if like is None:
+                        skipped.append(Skipped(i + 1, "no table or line group in this region"))  # D46
+                if like is not None:
+                    region, groups = like
+                    tables += [
+                        TableInfo(i + 2 + k, start_column(region[k], tab_width), changed, like_lines=True)
+                        for k, changed in groups
+                    ]
         else:
             first = next(k for k, line in enumerate(region) if not is_blank(line))  # the header
             column = start_column(region[first], tab_width)
@@ -1659,15 +1851,20 @@ def holds_table(region: list[str]) -> bool:
     """Whether a region left unchanged looks like a table, and so gets detailed errors:
     a line of it starts like a row, with "{" or "[KEY]" (D21, D24, D33). Comments do not
     count, so code with a comment gets only a short info line, and neither does a designated
-    value that is not braced, ``[KEY] = 5,``: an array of plain values is no table."""
-    return any(starts_like_row(line.strip()) for line in region)
+    value that is not braced, ``[KEY] = 5,``: an array of plain values is no table.
+    Lines of a multi-line macro do not count either (``{ \\``)."""
+    contents = [split_eol(line)[0] for line in region]
+    return any(
+        starts_like_row(text.strip()) and not continues(text) and not (k and continues(contents[k - 1]))
+        for k, text in enumerate(contents)
+    )
 
 
 def starts_like_row(text: str) -> bool:
     """``{ ...`` or ``[KEY] ...``, but not ``[KEY] = value`` without "{" after "="."""
     if text.startswith("{"):
         return True
-    if not text.startswith("["):
+    if not text.startswith("[") or text.startswith("[["):  # "[[" starts a C23 attribute
         return False
     designator = ITEM_DESIGNATOR_RE.match(text)  # also "[A][B] =" and "[A].b ="
     if designator is not None:
@@ -1677,10 +1874,12 @@ def starts_like_row(text: str) -> bool:
     return not rest.startswith("=") or rest[1:].lstrip().startswith("{")
 
 
-def skipped_region(problems: list[Problem], lines: list[str], tab_width: int) -> Skipped:
+def skipped_region(
+    problems: list[Problem], lines: list[str], tab_width: int, like_lines: bool = False
+) -> Skipped:
     """The region's problems, located for messages."""
     locate(problems[:MAX_PROBLEMS], lines, tab_width)
-    return Skipped(problems[0].line, problems[0].reason, problems)
+    return Skipped(problems[0].line, problems[0].reason, problems, like_lines)
 
 
 def locate(problems: list[Problem], lines: list[str], tab_width: int) -> None:
@@ -1910,9 +2109,10 @@ def describe_skipped(name: str, region: Skipped) -> list[str]:
     A region without a table gets one info line (shown with -vv only)."""
     if not region.problems:
         return [f"{name}:{region.line}: info: {region.reason}"]
+    what = "line group" if region.like_lines else "table"
     lines = []
     for problem in region.problems[:MAX_PROBLEMS]:
-        lines.append(f"{place(name, problem)}: error: table left unchanged: {problem.reason}")
+        lines.append(f"{place(name, problem)}: error: {what} left unchanged: {problem.reason}")
         if problem.column is not None:
             lines += excerpt(problem)
         if problem.hint:
@@ -1920,7 +2120,7 @@ def describe_skipped(name: str, region: Skipped) -> list[str]:
     rest = region.problems[MAX_PROBLEMS:]
     if rest:
         lines.append(
-            f"{name}:{rest[0].line}: note: {plural(len(rest), 'more problem')} in this table not shown"
+            f"{name}:{rest[0].line}: note: {plural(len(rest), 'more problem')} in this {what} not shown"
         )
     return lines
 
